@@ -1,0 +1,13 @@
+{
+  "name": "patchbook",
+  "version": "0.1.0",
+  "description": "Church sound patch sheet that syncs from a Behringer WING + S32 stage box",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --demo",
+    "test": "node --test test/"
+  }
+}

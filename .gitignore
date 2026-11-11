@@ -1,0 +1,4 @@
+data/*.json
+data/*.tmp
+data/*.broken-*
+node_modules/

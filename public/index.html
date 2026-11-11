@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121418">
+  <title>Patchbook</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <img src="icon.svg" alt="" width="26" height="26">
+      <span>Patchbook</span>
+    </div>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <div class="top-actions">
+      <span class="synced" id="synced"></span>
+      <button class="btn primary" id="syncBtn" type="button">Sync from WING</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-view="patch" aria-selected="true">Patch sheet</button>
+    <button role="tab" data-view="stagebox">Stage box</button>
+    <button role="tab" data-view="changes">Changes <span class="count" id="changeCount" hidden></span></button>
+    <button role="tab" data-view="settings">Settings</button>
+  </nav>
+
+  <div class="toast" id="toast" role="alert" hidden></div>
+
+  <main>
+    <section id="view-patch" class="view">
+      <div class="toolbar">
+        <input type="search" id="search" placeholder="Search name, input, mic, notes…" aria-label="Search channels">
+        <label class="check"><input type="checkbox" id="showEmpty"> Show unpatched</label>
+        <span class="spacer"></span>
+        <a class="btn" href="/api/export.csv" download>Export CSV</a>
+        <button class="btn" type="button" onclick="window.print()">Print</button>
+      </div>
+      <div id="patchBody"></div>
+    </section>
+
+    <section id="view-stagebox" class="view" hidden>
+      <p class="hint" id="sbHint"></p>
+      <div class="stagebox" id="stagebox"></div>
+    </section>
+
+    <section id="view-changes" class="view" hidden>
+      <p class="hint">Every sync compares the console with the last one. Renames, re-patches, colour changes and 48V switches show up here.</p>
+      <div id="changes"></div>
+    </section>
+
+    <section id="view-settings" class="view" hidden>
+      <form id="settingsForm" class="panel">
+        <h2>Console</h2>
+        <label for="wingIp">WING IP address</label>
+        <div class="row">
+          <input id="wingIp" inputmode="decimal" placeholder="192.168.1.50" autocomplete="off">
+          <button class="btn" type="button" id="findBtn">Find on network</button>
+        </div>
+        <p class="hint">On the WING: <b>Setup → Remote</b> shows the IP. This computer must be on the same network as the console.</p>
+        <ul id="found" class="found"></ul>
+
+        <label for="sbPort">S32 is connected to</label>
+        <select id="sbPort">
+          <option value="A">AES50 A</option>
+          <option value="B">AES50 B</option>
+          <option value="C">AES50 C</option>
+        </select>
+
+        <div class="row end"><button class="btn primary" type="submit">Save</button></div>
+      </form>
+      <div class="panel muted">
+        <h2>Safe to use during service</h2>
+        <p>Patchbook only <em>reads</em> from the console. It never moves faders, mutes, renames or re-patches anything on the WING.</p>
+        <p id="consoleInfo"></p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
