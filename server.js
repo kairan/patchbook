@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { WingClient, discover } from './lib/wing.js';
 import { readConsole, diffSnapshots, CHANNELS } from './lib/patch.js';
 import { Store } from './lib/store.js';
@@ -85,22 +86,68 @@ async function sync() {
 }
 
 function publicState() {
-  return { ...store.data, status, live, demo: DEMO };
+  const { saved, ...rest } = store.data;
+  return { ...rest, saved: saved.map(savedSummary), status, live, demo: DEMO };
+}
+
+function savedSummary(p) {
+  return { id: p.id, name: p.name, at: p.at, syncedAt: p.snapshot.at, patched: p.snapshot.channels.filter((c) => c.src.grp !== 'OFF').length };
 }
 
 // ---- CSV export ---------------------------------------------------------------
-function csv() {
-  const snap = store.data.snapshot;
+function csv(snap = store.data.snapshot, notes = store.data.notes) {
   if (!snap) return 'No sync yet\n';
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = [['Ch', 'Name', 'Input', 'Input name', '48V', 'Gain dB', 'Mic / DI', 'Stand / location', 'Notes']];
   for (const c of snap.channels) {
     const s = snap.sources[`${c.src.grp}/${c.src.in}`];
-    const n = store.data.notes[c.ch] ?? {};
+    const n = notes[c.ch] ?? {};
     rows.push([c.ch, c.name, sourceLabel(c.src.grp, c.src.in, snap.stageboxPort), s?.name, s?.phantom ? 'ON' : '',
       s?.gain != null ? s.gain.toFixed(1) : '', n.mic, n.stand, n.notes]);
   }
   return rows.map((r) => r.map(esc).join(',')).join('\n') + '\n';
+}
+
+// ---- plain-text overview (for people or AI assistants reading the mixer) ----
+function overviewMarkdown() {
+  const snap = store.data.snapshot;
+  const s = store.data.settings;
+  const out = ['# Mixer overview', ''];
+  out.push(status.online
+    ? `Console: **${status.console.name}** (${status.console.model}, firmware ${status.console.firmware}) at ${s.wingIp}. Online.`
+    : `Console: **not reachable**${s.wingIp ? ` at ${s.wingIp}` : ' (no IP set)'}. Data below is from the last sync.`);
+  if (!snap) return out.concat('', 'No sync yet.').join('\n') + '\n';
+  out.push(`Last sync: ${snap.at}. S32 stage box on AES50 ${snap.stageboxPort}. Live mute/fader values are current.`, '');
+
+  const rows = snap.channels.map((c) => {
+    const lv = live[c.ch] ?? {};
+    const src = snap.sources[`${c.src.grp}/${c.src.in}`];
+    return { ...c, name: lv.name ?? c.name, mute: lv.mute ?? c.mute, fader: lv.fader ?? c.fader, src, label: sourceLabel(c.src.grp, c.src.in, snap.stageboxPort), note: store.data.notes[c.ch] ?? {} };
+  });
+  const used = rows.filter((r) => r.label !== 'Not patched' || r.name);
+  const cell = (v) => String(v ?? '').replace(/\|/g, '/');
+  const fdr = (db) => db == null ? '' : db <= -144 ? '-inf' : db.toFixed(1);
+  out.push('## Channels', '', '| Ch | Name | Input | 48V | Gain dB | Mute | Fader dB | Mic / DI | Where | Notes |', '|---|---|---|---|---|---|---|---|---|---|');
+  for (const r of used) {
+    out.push(`| ${r.ch} | ${cell(r.name)} | ${cell(r.label)} | ${r.src?.phantom ? 'ON' : ''} | ${r.src?.gain != null ? r.src.gain.toFixed(1) : ''} | ${r.mute ? 'MUTED' : ''} | ${fdr(r.fader)} | ${cell(r.note.mic)} | ${cell(r.note.stand)} | ${cell(r.note.notes)} |`);
+  }
+
+  const fed = new Set(snap.channels.flatMap((c) => [c.src, c.alt]).filter((x) => x.grp === snap.stageboxPort).map((x) => x.in));
+  const idle = [];
+  for (let n = 1; n <= 32; n++) if (!fed.has(n)) idle.push(`${n}${snap.sources[`${snap.stageboxPort}/${n}`]?.name ? ` (${snap.sources[`${snap.stageboxPort}/${n}`].name})` : ''}`);
+  const hot48 = Object.values(snap.sources).filter((x) => x.phantom && x.grp === snap.stageboxPort && !fed.has(x.in));
+  out.push('', '## Stage box', '', `S32 inputs not feeding any channel: ${idle.length ? idle.join(', ') : 'none'}.`);
+  if (hot48.length) out.push(`48V is ON for unused S32 inputs: ${hot48.map((x) => x.in).join(', ')}.`);
+
+  const recent = store.data.history.slice(0, 3);
+  if (recent.length) {
+    out.push('', '## Recent changes');
+    for (const h of recent) out.push('', `${h.at}:`, ...h.changes.map((c) => `- ${c.text}`));
+  }
+  if (store.data.saved.length) {
+    out.push('', '## Saved patches', '', ...store.data.saved.map((p) => `- ${p.name} (id ${p.id}, saved ${p.at})`));
+  }
+  return out.join('\n') + '\n';
 }
 
 // ---- HTTP ---------------------------------------------------------------------
@@ -176,6 +223,56 @@ async function api(req, res, url) {
     store.save();
     broadcast('note', { ch, note });
     return json(res, 200, { ch, note });
+  }
+
+  if (route === 'POST /api/saved') {
+    const body = await readBody(req);
+    const name = str(body.name, 80).trim();
+    if (!name) return json(res, 400, { error: 'Give the patch a name, e.g. “Easter Sunday”.' });
+    if (!store.data.snapshot) return json(res, 400, { error: 'Sync from the WING first — there is no patch to save yet.' });
+    const entry = {
+      id: randomUUID().slice(0, 8),
+      name,
+      at: new Date().toISOString(),
+      snapshot: structuredClone(store.data.snapshot),
+      notes: structuredClone(store.data.notes),
+    };
+    store.data.saved.unshift(entry);
+    store.save();
+    broadcast('state', publicState());
+    return json(res, 201, savedSummary(entry));
+  }
+
+  const savedMatch = /^\/api\/saved\/([\w-]+)(\/export\.csv)?$/.exec(url.pathname);
+  if (savedMatch) {
+    const idx = store.data.saved.findIndex((p) => p.id === savedMatch[1]);
+    if (idx === -1) return json(res, 404, { error: 'That saved patch no longer exists.' });
+    const entry = store.data.saved[idx];
+    if (req.method === 'GET' && savedMatch[2]) {
+      const safe = entry.name.replace(/[^\w -]+/g, '').trim() || 'patch';
+      res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': `attachment; filename="${safe}.csv"` });
+      return res.end(csv(entry.snapshot, entry.notes));
+    }
+    if (req.method === 'GET') {
+      // "diff" lists what is different on the console now compared with this saved patch.
+      const diff = store.data.snapshot ? diffSnapshots(entry.snapshot, store.data.snapshot) : [];
+      return json(res, 200, { ...entry, diff });
+    }
+    if (req.method === 'DELETE') {
+      store.data.saved.splice(idx, 1);
+      store.save();
+      broadcast('state', publicState());
+      return json(res, 200, { deleted: entry.id });
+    }
+  }
+
+  if (route === 'GET /api/overview.md') {
+    let note = '';
+    if (url.searchParams.has('sync') && status.online) {
+      try { await sync(); } catch (err) { note = `> Sync failed: ${err.message}\n\n`; }
+    }
+    res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' });
+    return res.end(note + overviewMarkdown());
   }
 
   if (route === 'GET /api/export.csv') {

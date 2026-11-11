@@ -54,15 +54,14 @@ $('syncBtn').addEventListener('click', async () => {
 });
 
 // ---- patch sheet ----------------------------------------------------------
-function channelRows() {
-  const snap = state.snapshot;
+function rowsFor(snap, notes, live = {}) {
   return snap.channels.map((c) => {
-    const lv = state.live[c.ch] ?? {};
-    const name = lv.name ?? c.name;
-    const color = lv.color ?? c.color;
+    const lv = live[c.ch] ?? {};
     const src = snap.sources[sourceKey(c.src.grp, c.src.in)];
     return {
-      ...c, name, color,
+      ...c,
+      name: lv.name ?? c.name,
+      color: lv.color ?? c.color,
       mute: lv.mute ?? c.mute,
       fader: lv.fader ?? c.fader,
       srcLabel: sourceLabel(c.src.grp, c.src.in, snap.stageboxPort),
@@ -70,9 +69,34 @@ function channelRows() {
       phantom: src?.phantom,
       gain: src?.gain,
       patched: c.src.grp !== 'OFF',
-      note: state.notes[c.ch] ?? {},
+      note: notes[c.ch] ?? {},
     };
   });
+}
+
+function sheetHtml(rows, { editable, title }) {
+  const field = (r, key, label, ph) => editable
+    ? `<td class="edit ${key === 'notes' ? 'notes-col' : ''}" data-label="${label}"><input class="cell-input" data-ch="${r.ch}" data-key="${key}" value="${esc(r.note[key])}" placeholder="${ph}" aria-label="Ch ${r.ch} ${label}"></td>`
+    : `<td class="edit" data-label="${label}">${esc(r.note[key])}</td>`;
+  return `
+    <div class="print-title">${esc(title)}</div>
+    <table class="sheet">
+      <thead><tr><th>Ch</th><th>Name</th><th>Input</th><th>48V</th><th>Gain</th>${editable ? '<th class="live-col">Live</th>' : ''}<th>Mic / DI</th><th>Stand / where</th><th>Notes</th></tr></thead>
+      <tbody>${rows.map((r) => `
+        <tr class="${r.patched ? '' : 'off'}" ${editable ? `data-row="${r.ch}"` : ''}>
+          <td class="chnum num">${r.ch}</td>
+          <td><div class="scribble"><span class="swatch" style="background:${WING_COLORS[r.color]?.hex ?? ''}" title="${esc(WING_COLORS[r.color]?.name ?? '')}"></span><span>${esc(r.name) || '<span class="hint">—</span>'}</span></div></td>
+          <td class="src">${esc(r.srcLabel)}${r.srcName && r.srcName !== r.name ? `<small>${esc(r.srcName)}</small>` : ''}</td>
+          <td>${r.phantom ? '<span class="pill p48">48V</span>' : ''}</td>
+          <td class="num">${r.gain != null && r.patched ? r.gain.toFixed(1) : ''}</td>
+          ${editable ? `<td class="live live-col num" data-f="live">${liveHtml(r)}</td>` : ''}
+          ${field(r, 'mic', 'Mic / DI', 'e.g. SM58')}
+          ${field(r, 'stand', 'Stand / where', 'e.g. Pulpit')}
+          ${field(r, 'notes', 'Notes', '')}
+        </tr>`).join('')}
+      </tbody>
+    </table>
+    ${rows.length ? '' : '<div class="empty"><p>No channels match.</p></div>'}`;
 }
 
 function renderPatch() {
@@ -85,34 +109,12 @@ function renderPatch() {
   }
   const q = $('search').value.trim().toLowerCase();
   const showEmpty = $('showEmpty').checked;
-  const rows = channelRows().filter((r) => {
+  const rows = rowsFor(state.snapshot, state.notes, state.live).filter((r) => {
     if (!showEmpty && !r.patched && !r.name && !r.note.mic && !r.note.notes) return false;
     if (!q) return true;
     return [r.ch, r.name, r.srcLabel, r.srcName, r.note.mic, r.note.stand, r.note.notes].join(' ').toLowerCase().includes(q);
   });
-
-  const field = (r, key, label, ph) =>
-    `<td class="edit ${key === 'notes' ? 'notes-col' : ''}" data-label="${label}"><input class="cell-input" data-ch="${r.ch}" data-key="${key}" value="${esc(r.note[key])}" placeholder="${ph}" aria-label="Ch ${r.ch} ${label}"></td>`;
-
-  body.innerHTML = `
-    <div class="print-title">Patch sheet — ${esc(state.status.console?.name || 'WING')} — ${when(state.snapshot.at)}</div>
-    <table class="sheet">
-      <thead><tr><th>Ch</th><th>Name</th><th>Input</th><th>48V</th><th>Gain</th><th class="live-col">Live</th><th>Mic / DI</th><th>Stand / where</th><th>Notes</th></tr></thead>
-      <tbody>${rows.map((r) => `
-        <tr class="${r.patched ? '' : 'off'}" data-row="${r.ch}">
-          <td class="chnum num">${r.ch}</td>
-          <td><div class="scribble"><span class="swatch" style="background:${WING_COLORS[r.color]?.hex ?? ''}" title="${esc(WING_COLORS[r.color]?.name ?? '')}"></span><span data-f="name">${esc(r.name) || '<span class="hint">—</span>'}</span></div></td>
-          <td class="src">${esc(r.srcLabel)}${r.srcName && r.srcName !== r.name ? `<small>${esc(r.srcName)}</small>` : ''}</td>
-          <td>${r.phantom ? '<span class="pill p48">48V</span>' : ''}</td>
-          <td class="num">${r.gain != null && r.patched ? r.gain.toFixed(1) : ''}</td>
-          <td class="live live-col num" data-f="live">${liveHtml(r)}</td>
-          ${field(r, 'mic', 'Mic / DI', 'e.g. SM58')}
-          ${field(r, 'stand', 'Stand / where', 'e.g. Pulpit')}
-          ${field(r, 'notes', 'Notes', '')}
-        </tr>`).join('')}
-      </tbody>
-    </table>
-    ${rows.length ? '' : '<div class="empty"><p>No channels match.</p></div>'}`;
+  body.innerHTML = sheetHtml(rows, { editable: true, title: `Patch sheet — ${state.status.console?.name || 'WING'} — ${when(state.snapshot.at)}` });
 }
 
 const liveHtml = (r) => r.mute ? '<span class="pill mute">MUTE</span>' : faderText(r.fader);
@@ -171,6 +173,74 @@ function renderStagebox() {
   el.innerHTML = html;
 }
 
+// ---- saved patches --------------------------------------------------------
+let openSavedId = null;
+
+function renderSaved() {
+  const list = state.saved;
+  $('savedCount').hidden = !list.length;
+  $('savedCount').textContent = list.length;
+  $('savedList').innerHTML = list.length
+    ? `<ul class="saved-list">${list.map((p) => `
+        <li class="saved-item ${p.id === openSavedId ? 'open' : ''}">
+          <div class="meta"><b>${esc(p.name)}</b><span>Saved ${when(p.at)} · ${p.patched} channels patched</span></div>
+          <div class="actions">
+            <button class="btn" type="button" data-open="${p.id}">${p.id === openSavedId ? 'Close' : 'Open'}</button>
+            <a class="btn" href="/api/saved/${p.id}/export.csv" download>CSV</a>
+            <button class="btn danger" type="button" data-delete="${p.id}" data-name="${esc(p.name)}">Delete</button>
+          </div>
+        </li>`).join('')}</ul>`
+    : '<div class="empty"><p>No saved patches yet. Sync, then save the patch with a name you’ll recognise later.</p></div>';
+  if (openSavedId && !list.some((p) => p.id === openSavedId)) { openSavedId = null; $('savedDetail').innerHTML = ''; }
+}
+
+async function openSaved(id) {
+  if (openSavedId === id) { openSavedId = null; $('savedDetail').innerHTML = ''; renderSaved(); return; }
+  try {
+    const p = await api('GET', `/api/saved/${id}`);
+    openSavedId = id;
+    renderSaved();
+    const diff = state.snapshot
+      ? p.diff.length
+        ? `<div class="diff-box"><h3>Different on the console now (compared with this saved patch)</h3><ul>${p.diff.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>`
+        : '<div class="diff-box same">The console matches this saved patch.</div>'
+      : '';
+    const rows = rowsFor(p.snapshot, p.notes).filter((r) => r.patched || r.name || r.note.mic || r.note.notes);
+    $('savedDetail').innerHTML = `
+      <div class="detail-head"><h2>${esc(p.name)}</h2><span class="hint">Console as of ${when(p.snapshot.at)}</span>
+        <span class="spacer"></span><button class="btn" type="button" id="printSaved">Print</button></div>
+      ${diff}
+      ${sheetHtml(rows, { editable: false, title: `${p.name} — ${when(p.snapshot.at)}` })}`;
+    $('savedDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (err) { toast(err.message); }
+}
+
+$('savedList').addEventListener('click', async (e) => {
+  const open = e.target.closest('[data-open]');
+  if (open) return openSaved(open.dataset.open);
+  const del = e.target.closest('[data-delete]');
+  if (del && confirm(`Delete the saved patch “${del.dataset.name}”? This can’t be undone.`)) {
+    try { await api('DELETE', `/api/saved/${del.dataset.delete}`); toast('Deleted.', true); }
+    catch (err) { toast(err.message); }
+  }
+});
+$('savedDetail').addEventListener('click', (e) => {
+  if (e.target.id === 'printSaved') window.print();
+});
+
+$('saveForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const p = await api('POST', '/api/saved', { name: $('saveName').value });
+    $('saveName').value = '';
+    toast(`Saved “${p.name}”.`, true);
+  } catch (err) { toast(err.message); }
+});
+$('savePatchBtn').addEventListener('click', () => {
+  showView('saved');
+  $('saveName').focus();
+});
+
 // ---- changes --------------------------------------------------------------
 function renderChanges() {
   const h = state.history;
@@ -221,6 +291,7 @@ function renderAll() {
   const active = document.activeElement;
   if (!active?.matches('.cell-input')) renderPatch();
   renderStagebox();
+  renderSaved();
   renderChanges();
   renderSettings();
 }

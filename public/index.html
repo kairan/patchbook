@@ -24,6 +24,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-view="patch" aria-selected="true">Patch sheet</button>
     <button role="tab" data-view="stagebox">Stage box</button>
+    <button role="tab" data-view="saved">Saved <span class="count" id="savedCount" hidden></span></button>
     <button role="tab" data-view="changes">Changes <span class="count" id="changeCount" hidden></span></button>
     <button role="tab" data-view="settings">Settings</button>
   </nav>
@@ -36,6 +37,7 @@
         <input type="search" id="search" placeholder="Search name, input, mic, notes…" aria-label="Search channels">
         <label class="check"><input type="checkbox" id="showEmpty"> Show unpatched</label>
         <span class="spacer"></span>
+        <button class="btn" type="button" id="savePatchBtn">Save patch…</button>
         <a class="btn" href="/api/export.csv" download>Export CSV</a>
         <button class="btn" type="button" onclick="window.print()">Print</button>
       </div>
@@ -45,6 +47,16 @@
     <section id="view-stagebox" class="view" hidden>
       <p class="hint" id="sbHint"></p>
       <div class="stagebox" id="stagebox"></div>
+    </section>
+
+    <section id="view-saved" class="view" hidden>
+      <form id="saveForm" class="save-form">
+        <input id="saveName" maxlength="80" placeholder="Name this patch, e.g. Easter Sunday 2027" aria-label="Patch name" autocomplete="off">
+        <button class="btn primary" type="submit">Save current patch</button>
+      </form>
+      <p class="hint">Saving keeps a copy of the patch as it was at the last sync (channels, inputs, 48V and your notes). Open one later to print it, or to see what's different on the console now.</p>
+      <div id="savedList"></div>
+      <div id="savedDetail"></div>
     </section>
 
     <section id="view-changes" class="view" hidden>
