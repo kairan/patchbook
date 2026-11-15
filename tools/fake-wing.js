@@ -127,16 +127,26 @@ function fallback(address) {
 }
 
 // WING query replies are ",s" for strings and ",sff"/",sfi" (text, 0..1 raw, native) for numbers.
+// 'raw' params come from an offline image: the console's exact reply, replayed as-is.
 function reply(address, [type, value]) {
+  if (type === 'raw') return encode(address, value.a.map((v, i) => ({ type: value.t[i], value: v })));
   if (type === 's') return encode(address, [{ type: 's', value }]);
   const text = type === 'f' ? (value <= -144 ? '-oo' : value.toFixed(1)) : String(value);
   return encode(address, [{ type: 's', value: text }, { type: 'f', value: 0 }, { type, value }]);
 }
 
-export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING' } = {}) {
-  const params = buildState();
+const fmtFloat = (v) => (v <= -144 ? '-oo' : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(2)}k` : v.toFixed(1));
+
+/**
+ * image: an offline image (lib/image.js) to replay instead of the demo console.
+ * simulate: push random fader/mute moves to subscribers (the demo does; an offline copy shouldn't).
+ */
+export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING', image = null, simulate = !image } = {}) {
+  const params = image ? new Map(Object.entries(image.params).map(([k, v]) => [k, ['raw', v]])) : buildState();
+  if (image) name = `${image.console?.name ?? 'WING'} (offline copy)`;
   const clamps = new Map(); // address -> max value, to mimic a console that won't take some values
-  const ident = `WING,${host === '0.0.0.0' ? '127.0.0.1' : host},${name},ngc-full,DEMO0001,3.1.0`;
+  const c = image?.console;
+  const ident = `WING,${host === '0.0.0.0' ? '127.0.0.1' : host},${name},${c?.model ?? 'ngc-full'},${c?.serial ?? 'DEMO0001'},${c?.firmware ?? '3.1.0'}`;
   let subscriber = null; // { port, address, until }
 
   const osc = dgram.createSocket('udp4');
@@ -146,12 +156,22 @@ export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING' } = {
     // Real firmware 3.x replies to "/?" with address "/*".
     if (msg.address === '/?') return osc.send(encode('/*',[{ type: 's', value: ident }]), rinfo.port, rinfo.address);
     if (msg.address === '/*S') { subscriber = { ...rinfo, until: Date.now() + 10000 }; return; }
-    const v = params.get(msg.address) ?? fallback(msg.address);
+    // The demo has no "link to source": the desk shows the channel's own name and colour.
+    const shown = /\/\$(name|col)$/.test(msg.address) ? params.get(msg.address.replace('/$', '/')) : null;
+    const v = params.get(msg.address) ?? shown ?? fallback(msg.address);
     // A message with a value is a write (the real console doesn't echo it back).
     if (msg.args.length) {
       if (!v) return;
       const [type] = v;
       const raw = msg.args[0];
+      if (type === 'raw') {
+        // Keep the console's reply format; only the text and the native value change.
+        const { t, a } = v[1];
+        const num = Number(raw);
+        const next = t === 's' ? [String(raw)] : t === 'sff' ? [fmtFloat(num), a[1], num] : [String(Math.round(num)), a[1], Math.round(num)];
+        params.set(msg.address, ['raw', { t, a: next }]);
+        return;
+      }
       let value = type === 's' ? String(raw) : type === 'i' ? Math.round(Number(raw)) : Number(raw);
       if (clamps.has(msg.address)) value = Math.min(value, clamps.get(msg.address));
       params.set(msg.address, [type, value]);
@@ -167,7 +187,7 @@ export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING' } = {
 
   // Simulate an engineer moving things around.
   const timer = setInterval(() => {
-    if (!subscriber || Date.now() > subscriber.until) return;
+    if (!simulate || !subscriber || Date.now() > subscriber.until) return;
     const ch = 1 + Math.floor(Math.random() * 26);
     if (Math.random() < 0.8) {
       const fdr = Math.max(-40, Math.min(5, params.get(`/ch/${ch}/fdr`)[1] + (Math.random() * 6 - 3)));

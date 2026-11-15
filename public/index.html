@@ -41,7 +41,7 @@
     <section id="view-patch" class="view">
       <div class="toolbar">
         <input type="search" id="search" placeholder="Search name, input, mic, notes…" aria-label="Search channels">
-        <label class="check"><input type="checkbox" id="showEmpty"> Show unpatched</label>
+        <label class="check"><input type="checkbox" id="showEmpty" checked> Show unpatched</label>
         <label class="check"><input type="checkbox" id="showAux" checked> Aux inputs</label>
         <span class="spacer"></span>
         <button class="btn" type="button" id="savePatchBtn">Save patch…</button>
@@ -86,7 +86,7 @@
     </section>
 
     <section id="view-fixes" class="view" hidden>
-      <div class="fix-banner" role="note">
+      <div class="fix-banner" role="note" id="fixBanner">
         <b>This tab can change the console.</b> Everything else in Patchbook only reads. Fixes are written only when you press
         <b>Apply</b> and confirm, each one is read back to make sure it took, and <b>Undo</b> puts the old values back.
         They change the live sound straight away, so avoid applying them during a service.
@@ -118,7 +118,7 @@
         <input id="saveName" maxlength="80" placeholder="Name this patch, e.g. Easter Sunday 2027" aria-label="Patch name" autocomplete="off">
         <button class="btn primary" type="submit">Save current patch</button>
       </form>
-      <p class="hint">Saving keeps a copy of the patch as it was at the last sync (channels, inputs, 48V and your notes). Open one later to print it, or to see what's different on the console now.</p>
+      <p class="hint">Saving keeps a copy of the patch as it was at the last sync (channels, inputs, 48V and your notes). Open one later to print it, or to see what's different on the console now. Each one also keeps an offline copy: at home, run <code>node server.js --offline</code> to practise on it without the console.</p>
       <div id="savedList"></div>
       <div id="savedDetail"></div>
     </section>

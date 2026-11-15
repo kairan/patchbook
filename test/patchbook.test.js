@@ -4,6 +4,8 @@ import { encode, decode, nativeValue } from '../lib/osc.js';
 import { WingClient } from '../lib/wing.js';
 import { readConsole, diffSnapshots } from '../lib/patch.js';
 import { checkConsole, applyChanges, undoChanges } from '../lib/fixes.js';
+import { mixModel } from '../public/mix.js';
+import { readImage } from '../lib/image.js';
 import { startFakeWing } from '../tools/fake-wing.js';
 import { channelLabel, outputSourceLabel, sourceLabel, inputsUsed, parseTags } from '../public/labels.js';
 
@@ -157,6 +159,48 @@ test('fixes: undo with the console unreachable keeps the changes for a retry', a
   assert.equal(res.restored.length, 0);
   assert.equal(res.failed.length, 1);
   assert.equal(res.skipped.length, 0);
+});
+
+test('a channel linked to its source shows the input name, not its hidden own name', async () => {
+  fake.params.set('/ch/14/clink', ['i', 1]);
+  fake.params.set('/ch/14/$name', ['s', 'OH L']);
+  fake.params.set('/ch/14/name', ['s', 'Old Name']);
+  const snap = await readConsole(wing, { stageboxPort: 'A' });
+  const ch = snap.channels[13];
+  assert.equal(ch.name, 'OH L');
+  assert.equal(ch.ownName, 'Old Name');
+  assert.equal(ch.linked, 1);
+  const row = mixModel(snap).inputs.find((r) => r.kind === 'ch' && r.n === 14);
+  assert.equal(row.display, 'OH L');
+  assert.equal(row.inherited, true);
+  const { findings } = await checkConsole(wing, snap);
+  assert.ok(findings.find((f) => f.id === 'hidden-names').items.some((i) => i.includes('hidden own name is Old Name')));
+  for (const k of ['clink', '$name']) fake.params.delete(`/ch/14/${k}`);
+  fake.params.set('/ch/14/name', ['s', 'OH L']);
+});
+
+test('an offline copy replays the console exactly', async () => {
+  const snap = await readConsole(wing, { stageboxPort: 'A' });
+  const { findings } = await checkConsole(wing, snap);
+  const image = await readImage(wing, snap);
+  assert.ok(Object.keys(image.params).length > 1000);
+
+  fake.close();
+  const copy = await startFakeWing({ host: '127.0.0.1', image });
+  try {
+    const again = await readConsole(wing, { stageboxPort: 'A' });
+    assert.match(again.console.name, /offline copy/);
+    const strip = (x) => JSON.stringify({ ...x, at: null, console: null });
+    assert.equal(strip(again), strip(snap));
+    const recheck = await checkConsole(wing, again);
+    assert.deepEqual(recheck.findings.map((f) => [f.id, f.status, f.changes.length]), findings.map((f) => [f.id, f.status, f.changes.length]));
+    // Practising a fix changes the copy and reads back like the real console.
+    const c = recheck.findings.flatMap((f) => f.changes)[0];
+    if (c) assert.equal((await applyChanges(wing, again, [c])).ok, true);
+  } finally {
+    copy.close();
+    fake = await startFakeWing({ host: '127.0.0.1' });
+  }
 });
 
 test('unreachable console gives a clear error', async () => {

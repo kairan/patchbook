@@ -10,21 +10,48 @@ import { WingClient, discover } from './lib/wing.js';
 import { readConsole, diffSnapshots, CHANNELS, AUX_INPUTS } from './lib/patch.js';
 import { Store } from './lib/store.js';
 import { checkConsole, applyChanges, undoChanges } from './lib/fixes.js';
+import { readImage } from './lib/image.js';
 import { fxLabel } from './public/labels.js';
 import { mixModel, withLive } from './public/mix.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEMO = process.argv.includes('--demo');
+// --offline [saved patch name or id]: practise at home on a copy of a saved patch, without the console.
+const OFFLINE_AT = process.argv.indexOf('--offline');
+const OFFLINE = OFFLINE_AT !== -1;
 const PORT = Number(process.env.PORT) || 4545;
 
-const store = new Store(path.join(ROOT, 'data', DEMO ? 'demo.json' : 'patchbook.json'));
+const realFile = path.join(ROOT, 'data', 'patchbook.json');
+let offlinePatch = null;
+if (OFFLINE) {
+  // Practice happens in its own file, rebuilt from the real data at every start, so nothing done
+  // offline (notes, fixes, history) ever touches the real patch book.
+  const real = new Store(realFile).data;
+  const wanted = process.argv[OFFLINE_AT + 1] && !process.argv[OFFLINE_AT + 1].startsWith('--') ? process.argv[OFFLINE_AT + 1] : null;
+  const ready = real.saved.filter((p) => p.image);
+  offlinePatch = wanted ? ready.find((p) => p.id === wanted || p.name.toLowerCase() === wanted.toLowerCase()) : ready[0];
+  if (!offlinePatch) {
+    console.error(ready.length
+      ? `No saved patch called "${wanted}" has an offline copy. Ones that do: ${ready.map((p) => `"${p.name}" (${p.id})`).join(', ')}.`
+      : 'No saved patch has an offline copy yet. At church, with the WING connected, use Saved → "Save current patch"; that now keeps an offline copy too.');
+    process.exit(1);
+  }
+  fs.rmSync(path.join(ROOT, 'data', 'offline.json'), { force: true });
+}
+
+const store = new Store(path.join(ROOT, 'data', DEMO ? 'demo.json' : OFFLINE ? 'offline.json' : 'patchbook.json'));
 const wing = new WingClient();
 await wing.start();
 
-if (DEMO) {
+if (DEMO || OFFLINE) {
   const { startFakeWing } = await import('./tools/fake-wing.js');
-  await startFakeWing({ host: '127.0.0.1' });
+  await startFakeWing({ host: '127.0.0.1', image: offlinePatch?.image ?? null });
   store.data.settings.wingIp = '127.0.0.1';
+  if (OFFLINE) {
+    store.data.settings.stageboxPort = offlinePatch.image.stageboxPort ?? 'A';
+    store.data.notes = structuredClone(offlinePatch.notes ?? {});
+    store.data.saved = new Store(realFile).data.saved; // browse every saved patch; saving offline stays in offline.json
+  }
   store.save();
 }
 
@@ -98,7 +125,8 @@ async function sync() {
 function publicState() {
   const { saved, ...rest } = store.data;
   const { fixLog, ...shown } = rest;
-  return { ...shown, saved: saved.map(savedSummary), status, live, liveStrips, lastFix: lastFix(), demo: DEMO };
+  return { ...shown, saved: saved.map(savedSummary), status, live, liveStrips, lastFix: lastFix(), demo: DEMO,
+    offline: OFFLINE ? { name: offlinePatch.name, at: offlinePatch.at } : null };
 }
 
 // The last confirmed fix, for the Undo button.
@@ -108,7 +136,7 @@ function lastFix() {
 }
 
 function savedSummary(p) {
-  return { id: p.id, name: p.name, at: p.at, syncedAt: p.snapshot.at, patched: p.snapshot.channels.filter((c) => c.src.grp !== 'OFF').length };
+  return { id: p.id, name: p.name, at: p.at, syncedAt: p.snapshot.at, patched: p.snapshot.channels.filter((c) => c.src.grp !== 'OFF').length, offlineReady: !!p.image };
 }
 
 // ---- CSV export ---------------------------------------------------------------
@@ -260,6 +288,9 @@ async function api(req, res, url) {
   if (route === 'POST /api/settings') {
     const body = await readBody(req);
     const s = store.data.settings;
+    if (body.wingIp !== undefined && (OFFLINE || DEMO) && body.wingIp !== store.data.settings.wingIp) {
+      return json(res, 403, { error: 'This is a practice copy, so it can’t connect to a real console. Start Patchbook normally (node server.js) for that.' });
+    }
     if (body.wingIp !== undefined) {
       const ip = str(body.wingIp, 15).trim();
       if (ip && !IPV4.test(ip)) return json(res, 400, { error: 'Enter an IP address like 192.168.1.50' });
@@ -307,6 +338,10 @@ async function api(req, res, url) {
       snapshot: structuredClone(store.data.snapshot),
       notes: structuredClone(store.data.notes),
     };
+    // Keep an exact copy of the console's values too, so this patch can be opened at home (--offline).
+    if (status.online) {
+      try { entry.image = await readImage(wing, store.data.snapshot); } catch (err) { console.warn('Offline copy failed:', err.message); }
+    }
     store.data.saved.unshift(entry);
     store.save();
     broadcast('state', publicState());
@@ -448,7 +483,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\nPatchbook${DEMO ? ' (demo — simulated WING)' : ''} is running:`);
+  console.log(`\nPatchbook${DEMO ? ' (demo — simulated WING)' : OFFLINE ? ` (offline — practising on "${offlinePatch.name}", nothing reaches the real WING)` : ''} is running:`);
   console.log(`  This computer:  http://localhost:${PORT}`);
   for (const addrs of Object.values(os.networkInterfaces())) {
     for (const a of addrs ?? []) {

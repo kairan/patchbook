@@ -2,6 +2,7 @@ import { WING_COLORS, faderText, GROUP_LABELS, fxLabel } from './labels.js';
 import { mixModel, withLive } from './mix.js';
 
 let state = null;
+let serverDown = false; // the page lost its connection to the Patchbook server itself
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -42,10 +43,14 @@ try { showView(localStorage.getItem('patchbook.view') || 'patch'); } catch { sho
 function renderStatus() {
   const { status, settings, demo, snapshot } = state;
   const el = $('status');
-  el.className = `status ${status.online ? 'online' : settings.wingIp ? 'offline' : ''}`;
-  const label = status.online
-    ? `${esc(status.console?.name || 'WING')} · ${esc(settings.wingIp)}${demo ? ' · demo' : ''}`
-    : settings.wingIp ? `Can't reach WING at ${esc(settings.wingIp)}` : 'No console set up';
+  el.className = `status ${status.online && !serverDown ? 'online' : settings.wingIp || serverDown ? 'offline' : ''}`;
+  const label = serverDown
+    ? 'Patchbook stopped on the booth computer: start it again (node server.js)'
+    : status.online
+      ? state.offline
+        ? `Offline copy of “${esc(state.offline.name)}” · practice only, nothing reaches the real WING`
+        : `${esc(status.console?.name || 'WING')} · ${esc(settings.wingIp)}${demo ? ' · demo' : ''}`
+      : settings.wingIp ? `Can't reach WING at ${esc(settings.wingIp)}` : 'No console set up';
   el.innerHTML = `<span class="dot"></span><span>${label}</span>`;
   $('synced').textContent = snapshot ? `Synced ${when(snapshot.at)}` : '';
   const btn = $('syncBtn');
@@ -118,8 +123,14 @@ function renderPatch() {
 const liveHtml = (r) => r.mute ? '<span class="pill mute">MUTE</span>' : faderText(r.fader);
 
 $('search').addEventListener('input', renderPatch);
-$('showEmpty').addEventListener('change', renderPatch);
-$('showAux').addEventListener('change', renderPatch);
+// Remember the patch sheet filters per browser (all channels shown unless you untick it).
+for (const id of ['showEmpty', 'showAux']) {
+  try { const saved = localStorage.getItem(`patchbook.${id}`); if (saved !== null) $(id).checked = saved === '1'; } catch {}
+  $(id).addEventListener('change', () => {
+    try { localStorage.setItem(`patchbook.${id}`, $(id).checked ? '1' : '0'); } catch {}
+    renderPatch();
+  });
+}
 
 // Save notes on change (blur or Enter). Debounced per input while typing.
 const saveTimers = new Map();
@@ -331,6 +342,7 @@ function scheduleMixRedraw() {
 // ---- fixes (the only part of the UI that writes to the console) -------------
 const fixState = { checkedAt: null, findings: [], selected: new Set(), busy: false };
 const SEVERITY = { hi: 'Important', mid: 'Improve', low: 'Tidy up', info: 'Note' };
+const FIX_BANNER = $('fixBanner').innerHTML;
 const STATUS = { fixable: 'Can fix', manual: 'Do on the desk', ok: 'OK now' };
 
 async function checkFixes() {
@@ -359,6 +371,9 @@ function renderFixes() {
   const el = $('fixes');
   const online = state?.status?.online;
   $('fixesChecked').textContent = fixState.checkedAt ? `Checked ${when(fixState.checkedAt)}` : '';
+  $('fixBanner').innerHTML = state?.offline
+    ? `<b>Practice copy.</b> Fixes here change only the offline copy of “${esc(state.offline.name)}”, never the real WING. Use it to try fixes before doing them at church.`
+    : FIX_BANNER;
   const lf = state?.lastFix;
   $('undoFixBtn').hidden = !lf || lf.undone;
   $('undoFixBtn').textContent = lf ? `Undo last fix (${lf.count} change${lf.count === 1 ? '' : 's'}, ${when(lf.at)})` : 'Undo last fix';
@@ -450,7 +465,7 @@ function renderSaved() {
   $('savedList').innerHTML = list.length
     ? `<ul class="saved-list">${list.map((p) => `
         <li class="saved-item ${p.id === openSavedId ? 'open' : ''}">
-          <div class="meta"><b>${esc(p.name)}</b><span>Saved ${when(p.at)} · ${p.patched} channels patched</span></div>
+          <div class="meta"><b>${esc(p.name)}</b><span>Saved ${when(p.at)} · ${p.patched} channels patched${p.offlineReady ? ' · <span class="ready" title="Open at home with: node server.js --offline">offline copy</span>' : ''}</span></div>
           <div class="actions">
             <button class="btn" type="button" data-open="${p.id}">${p.id === openSavedId ? 'Close' : 'Open'}</button>
             <a class="btn" href="/api/saved/${p.id}/export.csv" download>CSV</a>
@@ -567,7 +582,8 @@ function renderAll() {
 
 function connect() {
   const es = new EventSource('/api/events');
-  es.addEventListener('state', (e) => { state = JSON.parse(e.data); renderAll(); });
+  es.addEventListener('open', () => { if (serverDown) { serverDown = false; if (state) renderStatus(); } });
+  es.addEventListener('state', (e) => { serverDown = false; state = JSON.parse(e.data); renderAll(); });
   es.addEventListener('status', (e) => { state.status = JSON.parse(e.data); renderStatus(); renderSettings(); renderFixes(); });
   es.addEventListener('note', (e) => {
     const { ch, note } = JSON.parse(e.data);
@@ -605,7 +621,9 @@ function connect() {
       renderPatch();
     }
   });
+  // EventSource reconnects by itself; until then, say the server is gone (not the console).
   es.onerror = () => {
+    serverDown = true;
     if (state) { state.status = { ...state.status, online: false }; renderStatus(); }
   };
 }

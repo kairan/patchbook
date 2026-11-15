@@ -34,7 +34,8 @@ export function mixModel(snap) {
     const src = snap.sources[sourceKey(s.src.grp, s.src.in)];
     const pair = outputStrip(s.src.grp, s.src.in);
     const srcName = src?.name ?? (pair?.kind === 'bus' ? busName(pair.n) : '');
-    const nm = channelLabel(s.name, srcName);
+    // s.name is what the desk shows; when the channel is linked to its source, that's the input's name.
+    const nm = s.linked != null ? { text: s.name || '', inherited: !!s.linked && !!s.name } : channelLabel(s.name, srcName);
     return {
       ...s,
       label: stripLabel(s.kind, s.n),

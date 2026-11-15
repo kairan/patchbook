@@ -18,5 +18,7 @@ The computer running this must be on the same network as the WING. If the overvi
 
 - `lib/wing.js`: OSC client (query, discovery, `/*S` subscription). `lib/patch.js`: reads the console (channels, aux, buses, mains, matrices, DCAs, mute groups, FX, outputs) and diffs snapshots. `public/mix.js`: works out who feeds each bus/main/matrix, DCA/mute group members, FX users and S32 jacks; shared by the server overview and the UI. `server.js`: HTTP API and SSE. `public/`: the UI, with no build step.
 - Output routing counts buses/mains/matrices in L/R pairs (`BUS 25` = Bus 13 L). Stereo sources (`/io/in/.../mode` = `ST`) use an odd/even input pair.
+- Names and colours: read `/ch/N/$name` and `$col` (what the desk shows). With `clink` = 1 ("link to source") the desk shows the input's name and colour, and the channel's own `name`/`col` stay hidden. Snapshot strips have `name` (shown), `ownName` (hidden) and `linked`.
 - `tools/fake-wing.js`: simulated console used by `--demo` and the tests. Tests: `node --test test/`.
+- Offline practice: saving a patch (with the WING connected) also stores an offline image (`lib/image.js`: the console's raw replies for every address Patchbook reads). `node server.js --offline [name|id]` replays it through the simulator and keeps its own `data/offline.json`, rebuilt at each start, so nothing done offline touches `data/patchbook.json` or the real console (the IP can't be changed in that mode).
 - The OSC paths come from the "WING Remote Protocols" document by Patrick-Gilles Maillot.

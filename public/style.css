@@ -175,6 +175,7 @@ input[type="search"] { min-width: 260px; flex: 0 1 340px; }
 .hint.idle { margin-top: 12px; }
 .warn-box { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); color: #ffb0aa; }
 
+.saved-item .ready { color: var(--ok); }
 /* ---- fixes ---- */
 .fix-banner { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px; font-size: 14px; color: #d9dce3; }
 .hint.inline { margin: 0; }
