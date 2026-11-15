@@ -24,6 +24,12 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-view="patch" aria-selected="true">Patch sheet</button>
     <button role="tab" data-view="stagebox">Stage box</button>
+    <button role="tab" data-view="buses">Buses</button>
+    <button role="tab" data-view="mains">Mains</button>
+    <button role="tab" data-view="matrix">Matrix</button>
+    <button role="tab" data-view="dca">DCA</button>
+    <button role="tab" data-view="fx">Effects</button>
+    <button role="tab" data-view="fixes">Fixes</button>
     <button role="tab" data-view="saved">Saved <span class="count" id="savedCount" hidden></span></button>
     <button role="tab" data-view="changes">Changes <span class="count" id="changeCount" hidden></span></button>
     <button role="tab" data-view="settings">Settings</button>
@@ -36,6 +42,7 @@
       <div class="toolbar">
         <input type="search" id="search" placeholder="Search name, input, mic, notes…" aria-label="Search channels">
         <label class="check"><input type="checkbox" id="showEmpty"> Show unpatched</label>
+        <label class="check"><input type="checkbox" id="showAux" checked> Aux inputs</label>
         <span class="spacer"></span>
         <button class="btn" type="button" id="savePatchBtn">Save patch…</button>
         <a class="btn" href="/api/export.csv" download>Export CSV</a>
@@ -46,7 +53,64 @@
 
     <section id="view-stagebox" class="view" hidden>
       <p class="hint" id="sbHint"></p>
+      <h2 class="section-title">Inputs</h2>
       <div class="stagebox" id="stagebox"></div>
+      <h2 class="section-title">Outputs</h2>
+      <div class="stagebox outs" id="stageboxOuts"></div>
+      <div id="otherOuts"></div>
+    </section>
+
+    <section id="view-buses" class="view" hidden>
+      <p class="hint">Each bus with what is sent to it (send level, pre or post fader) and where it goes out. Monitor mixes, reverbs and the stream usually live here.</p>
+      <div id="buses"></div>
+    </section>
+
+    <section id="view-mains" class="view" hidden>
+      <p class="hint">The main mixes: what feeds each one, its processing and delay, and the outputs it drives.</p>
+      <div id="mains"></div>
+    </section>
+
+    <section id="view-matrix" class="view" hidden>
+      <p class="hint">Matrices mix buses and mains into extra feeds, such as a lobby speaker, a delay line or a recording.</p>
+      <div id="matrix"></div>
+    </section>
+
+    <section id="view-dca" class="view" hidden>
+      <p class="hint">DCAs move several faders at once. Mute groups mute several channels at once. Members come from each channel's DCA and mute group settings.</p>
+      <div id="dca"></div>
+    </section>
+
+    <section id="view-fx" class="view" hidden>
+      <p class="hint">The 16 effect slots, what is loaded in each, and which channel or bus uses it.</p>
+      <div id="fx"></div>
+    </section>
+
+    <section id="view-fixes" class="view" hidden>
+      <div class="fix-banner" role="note">
+        <b>This tab can change the console.</b> Everything else in Patchbook only reads. Fixes are written only when you press
+        <b>Apply</b> and confirm, each one is read back to make sure it took, and <b>Undo</b> puts the old values back.
+        They change the live sound straight away, so avoid applying them during a service.
+      </div>
+      <div class="toolbar">
+        <button class="btn" type="button" id="checkFixesBtn">Check console</button>
+        <span class="hint inline" id="fixesChecked"></span>
+        <span class="spacer"></span>
+        <button class="btn" type="button" id="undoFixBtn" hidden>Undo last fix</button>
+        <button class="btn primary" type="button" id="applyFixesBtn" disabled>Apply selected fixes</button>
+      </div>
+      <div id="fixes"></div>
+      <dialog id="fixDialog" class="dialog" aria-labelledby="fixDialogTitle">
+        <form method="dialog">
+          <h2 id="fixDialogTitle">Change the console?</h2>
+          <p id="fixDialogLead"></p>
+          <ul id="fixDialogList" class="dialog-list"></ul>
+          <p class="dialog-warn">This changes the live sound right away.</p>
+          <div class="row end">
+            <button class="btn" value="cancel" type="submit">Cancel</button>
+            <button class="btn primary danger-fill" value="ok" type="submit" id="fixDialogOk">Yes, change the console</button>
+          </div>
+        </form>
+      </dialog>
     </section>
 
     <section id="view-saved" class="view" hidden>
@@ -87,6 +151,7 @@
       <div class="panel muted">
         <h2>Safe to use during service</h2>
         <p>Patchbook only <em>reads</em> from the console. It never moves faders, mutes, renames or re-patches anything on the WING.</p>
+        <p>The one exception is the <b>Fixes</b> tab: it changes the settings listed there, only after you confirm, and can undo them.</p>
         <p id="consoleInfo"></p>
       </div>
     </section>
