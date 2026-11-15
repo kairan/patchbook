@@ -6,12 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { WingClient, discover } from './lib/wing.js';
-import { readConsole, diffSnapshots, CHANNELS, AUX_INPUTS } from './lib/patch.js';
+import { WingClient, discover, pickWing } from './lib/wing.js';
+import { readConsole, diffSnapshots, msgError, CHANNELS, AUX_INPUTS } from './lib/patch.js';
 import { Store } from './lib/store.js';
-import { checkConsole, applyChanges, undoChanges } from './lib/fixes.js';
+import { checkConsole, applyChanges, undoChanges, storedText } from './lib/fixes.js';
 import { readImage } from './lib/image.js';
+import { readRecorder, recorderModel, recorderAction, actionsFor, stateText } from './lib/recorder.js';
 import { fxLabel } from './public/labels.js';
+import { translator, msg } from './public/i18n.js';
 import { mixModel, withLive } from './public/mix.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -60,6 +62,7 @@ const status = { online: false, console: null, checkedAt: null, syncing: false, 
 const live = {}; // { [ch]: { mute, fader, name, color } } — changes since last sync
 const liveStrips = {}; // { 'bus/3': { mute, fader, name, color }, 'dca/1': …, 'mgrp/2': { mute } }
 const clients = new Set();
+const recorderRouting = { v: null, at: 0 }; // last read of the recorder track routing
 
 function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -82,7 +85,19 @@ wing.on('event', (address, value) => {
 });
 wing.on('error', (err) => console.error('WING socket error:', err.message));
 
-async function checkConnection() {
+// One check at a time: a check asked for while one runs (the 5 s timer, Settings, auto-find) runs
+// once more right after it, so two checks never both see "was offline" and connect twice.
+let checking = null;
+let checkAgain = false;
+function checkConnection() {
+  if (checking) { checkAgain = true; return checking; }
+  checking = (async () => {
+    do { checkAgain = false; await checkOnce(); } while (checkAgain);
+  })().finally(() => { checking = null; });
+  return checking;
+}
+
+async function checkOnce() {
   wing.setHost(store.data.settings.wingIp);
   const info = store.data.settings.wingIp ? await wing.info() : null;
   const wasOnline = status.online;
@@ -90,17 +105,58 @@ async function checkConnection() {
   status.console = info;
   status.checkedAt = new Date().toISOString();
   if (status.online && !wasOnline) {
+    Object.assign(finding, { lastScan: 0, scanGap: SCAN_GAP_MIN });
+    recorderRouting.v = null; // maybe another console: read the recorder routing fresh
     wing.startSubscription();
     if (!store.data.snapshot) sync().catch(() => {});
   }
+  if (status.online && ((info.serial && store.data.settings.wingSerial !== info.serial) || store.data.settings.wingIpManual)) {
+    if (info.serial) store.data.settings.wingSerial = info.serial; // to recognise this console if its IP changes
+    delete store.data.settings.wingIpManual;
+    store.save();
+  }
   if (!status.online && wasOnline) wing.stopSubscription();
   if (status.online !== wasOnline) broadcast('status', status);
+  if (!status.online) autoFind().catch(() => {});
 }
-setInterval(checkConnection, 5000);
-checkConnection();
+
+// When the console doesn't answer (no IP yet, or its IP changed), look for it on the network and
+// connect by itself: to the same console as before (by serial number), or, when no console is
+// remembered yet, to the only WING found. It never switches by itself to a different console, and
+// never replaces an IP the user typed that hasn't answered yet (they may be setting up another console).
+// Broadcasts every 30 s are cheap; asking each address one by one (up to ~1000 packets) happens
+// less and less often while the console stays off: after 1, 2, 4… minutes, then every 30 minutes.
+const SCAN_GAP_MIN = 60e3;
+const SCAN_GAP_MAX = 30 * 60e3;
+const finding = { last: 0, lastScan: 0, scanGap: SCAN_GAP_MIN, running: false };
+async function autoFind() {
+  if (DEMO || OFFLINE || finding.running || store.data.settings.wingIpManual || Date.now() - finding.last < 30000) return;
+  finding.running = true;
+  finding.last = Date.now();
+  try {
+    const s = store.data.settings;
+    const ipBefore = s.wingIp;
+    const scan = Date.now() - finding.lastScan >= finding.scanGap;
+    if (scan) Object.assign(finding, { lastScan: Date.now(), scanGap: Math.min(finding.scanGap * 2, SCAN_GAP_MAX) });
+    const found = await discover({ scan, extraHosts: s.wingIp ? [s.wingIp] : [] });
+    const pick = pickWing(found, s.wingSerial);
+    // The user may have typed an IP while the search ran: theirs wins.
+    if (!pick || pick.ip === s.wingIp || s.wingIp !== ipBefore || s.wingIpManual) return;
+    console.log(`Found ${pick.name} at ${pick.ip}; connecting.`);
+    s.wingIp = pick.ip;
+    store.data.history.unshift({ at: new Date().toISOString(), changes: [{ kind: 'connect', ...msg('Found {name} on the network at {ip} and connected to it.', { name: pick.name, ip: pick.ip }) }] });
+    store.save();
+    await checkConnection();
+    broadcast('state', publicState());
+  } finally {
+    finding.running = false;
+  }
+}
+setInterval(() => checkConnection().catch((err) => console.error('Connection check failed:', err.message)), 5000);
+checkConnection().catch(() => {});
 
 async function sync() {
-  if (status.syncing) throw new Error('A sync is already running.');
+  if (status.syncing) throw msgError('A sync is already running.');
   status.syncing = true;
   broadcast('status', status);
   try {
@@ -113,6 +169,7 @@ async function sync() {
     }
     for (const k of Object.keys(live)) delete live[k];
     for (const k of Object.keys(liveStrips)) delete liveStrips[k];
+    recorderRouting.v = null; // routing may have changed too: the Recording tab reads it fresh
     store.save();
     broadcast('state', publicState());
     return { changes };
@@ -140,10 +197,10 @@ function savedSummary(p) {
 }
 
 // ---- CSV export ---------------------------------------------------------------
-function csv(snap = store.data.snapshot, notes = store.data.notes) {
-  if (!snap) return 'No sync yet\n';
+function csv(snap = store.data.snapshot, notes = store.data.notes, t = translator('en')) {
+  if (!snap) return `${t('No sync yet')}\n`;
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['Ch', 'Name', 'Input', 'Input name', '48V', 'Gain dB', 'Mic / DI', 'Stand / location', 'Notes']];
+  const rows = [['Ch', 'Name', 'Input', 'Input name', '48V', 'Gain dB', 'Mic / DI', 'Stand / location', 'Notes'].map((h) => t(h))];
   for (const r of mixModel(snap).inputs) {
     const n = notes[noteKey(r)] ?? {};
     rows.push([r.kind === 'ch' ? r.n : r.label, r.display, r.srcLabel, r.srcName, r.phantom ? 'ON' : '',
@@ -267,7 +324,10 @@ function sameOrigin(req) {
 
 async function api(req, res, url) {
   const route = `${req.method} ${url.pathname}`;
-  if (req.method !== 'GET' && !sameOrigin(req)) return json(res, 403, { error: 'Requests must come from the Patchbook page.' });
+  // The page sends its language; links (CSV) pass ?lang=. Portuguese unless told otherwise.
+  const t = translator(req.headers['x-lang'] ?? url.searchParams.get('lang'));
+  const errText = (err) => (err.msg ? t(err.msg.s, err.msg.v ?? undefined) : err.message);
+  if (req.method !== 'GET' && !sameOrigin(req)) return json(res, 403, { error: t('Requests must come from the Patchbook page.') });
 
   if (route === 'GET /api/state') return json(res, 200, publicState());
 
@@ -282,22 +342,24 @@ async function api(req, res, url) {
 
   if (route === 'POST /api/sync') {
     try { return json(res, 200, await sync()); }
-    catch (err) { return json(res, 502, { error: err.message }); }
+    catch (err) { return json(res, 502, { error: errText(err) }); }
   }
 
   if (route === 'POST /api/settings') {
     const body = await readBody(req);
     const s = store.data.settings;
     if (body.wingIp !== undefined && (OFFLINE || DEMO) && body.wingIp !== store.data.settings.wingIp) {
-      return json(res, 403, { error: 'This is a practice copy, so it can’t connect to a real console. Start Patchbook normally (node server.js) for that.' });
+      return json(res, 403, { error: t('This is a practice copy, so it can’t connect to a real console. Start Patchbook normally (node server.js) for that.') });
     }
     if (body.wingIp !== undefined) {
       const ip = str(body.wingIp, 15).trim();
-      if (ip && !IPV4.test(ip)) return json(res, 400, { error: 'Enter an IP address like 192.168.1.50' });
+      if (ip && !IPV4.test(ip)) return json(res, 400, { error: t('Enter an IP address like 192.168.1.50') });
+      // An IP the user typed is kept (no automatic switching) until a console has answered there.
+      if (ip !== s.wingIp) s.wingIpManual = !!ip;
       s.wingIp = ip;
     }
     if (body.stageboxPort !== undefined) {
-      if (!['A', 'B', 'C'].includes(body.stageboxPort)) return json(res, 400, { error: 'Stage box port must be A, B or C' });
+      if (!['A', 'B', 'C'].includes(body.stageboxPort)) return json(res, 400, { error: t('Stage box port must be A, B or C') });
       s.stageboxPort = body.stageboxPort;
     }
     store.save();
@@ -308,14 +370,14 @@ async function api(req, res, url) {
   }
 
   if (route === 'POST /api/discover') {
-    return json(res, 200, { found: await discover({ extraHosts: DEMO ? ['127.0.0.1'] : [] }) });
+    return json(res, 200, { found: await discover({ extraHosts: DEMO || OFFLINE ? ['127.0.0.1'] : [] }), current: store.data.settings.wingIp });
   }
 
   // Notes are keyed by channel number ("12") or aux input ("aux3").
   const noteMatch = /^\/api\/notes\/(aux)?(\d+)$/.exec(url.pathname);
   if (req.method === 'PUT' && noteMatch) {
     const num = Number(noteMatch[2]);
-    if (num < 1 || num > (noteMatch[1] ? AUX_INPUTS : CHANNELS)) return json(res, 404, { error: 'No such channel' });
+    if (num < 1 || num > (noteMatch[1] ? AUX_INPUTS : CHANNELS)) return json(res, 404, { error: t('No such channel') });
     const ch = noteMatch[1] ? `aux${num}` : num;
     const body = await readBody(req);
     const note = { mic: str(body.mic, 80), stand: str(body.stand, 80), notes: str(body.notes, 500) };
@@ -329,8 +391,8 @@ async function api(req, res, url) {
   if (route === 'POST /api/saved') {
     const body = await readBody(req);
     const name = str(body.name, 80).trim();
-    if (!name) return json(res, 400, { error: 'Give the patch a name, e.g. “Easter Sunday”.' });
-    if (!store.data.snapshot) return json(res, 400, { error: 'Sync from the WING first — there is no patch to save yet.' });
+    if (!name) return json(res, 400, { error: t('Give the patch a name, e.g. “Easter Sunday”.') });
+    if (!store.data.snapshot) return json(res, 400, { error: t('Sync from the WING first — there is no patch to save yet.') });
     const entry = {
       id: randomUUID().slice(0, 8),
       name,
@@ -351,12 +413,12 @@ async function api(req, res, url) {
   const savedMatch = /^\/api\/saved\/([\w-]+)(\/export\.csv)?$/.exec(url.pathname);
   if (savedMatch) {
     const idx = store.data.saved.findIndex((p) => p.id === savedMatch[1]);
-    if (idx === -1) return json(res, 404, { error: 'That saved patch no longer exists.' });
+    if (idx === -1) return json(res, 404, { error: t('That saved patch no longer exists.') });
     const entry = store.data.saved[idx];
     if (req.method === 'GET' && savedMatch[2]) {
       const safe = entry.name.replace(/[^\w -]+/g, '').trim() || 'patch';
       res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': `attachment; filename="${safe}.csv"` });
-      return res.end(csv(entry.snapshot, entry.notes));
+      return res.end(csv(entry.snapshot, entry.notes, t));
     }
     if (req.method === 'GET') {
       // "diff" lists what is different on the console now compared with this saved patch.
@@ -373,26 +435,26 @@ async function api(req, res, url) {
 
   // ---- Fixes: the only routes that write to the console ----
   if (route === 'GET /api/fixes') {
-    if (!status.online) return json(res, 503, { error: 'The WING is not reachable, so the fixes can’t be checked.' });
+    if (!status.online) return json(res, 503, { error: t('The WING is not reachable, so the fixes can’t be checked.') });
     try { await sync(); } catch { /* a sync already running is fine; use the latest snapshot */ }
-    if (!store.data.snapshot?.buses) return json(res, 409, { error: 'Sync from the WING first.' });
-    const result = await checkConsole(wing, store.data.snapshot);
+    if (!store.data.snapshot?.buses) return json(res, 409, { error: t('Sync from the WING first.') });
+    const result = await checkConsole(wing, store.data.snapshot, t);
     return json(res, 200, { ...result, lastFix: lastFix() });
   }
 
   if (route === 'POST /api/fixes/apply' || route === 'POST /api/fixes/undo') {
     // JSON only: a cross-site form or text/plain request can't be sent without a CORS preflight.
-    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'Send JSON.' });
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: t('Send JSON.') });
     const body = await readBody(req);
-    if (body.confirm !== true) return json(res, 400, { error: 'Confirm the change first.' });
-    if (!status.online) return json(res, 503, { error: 'The WING is not reachable.' });
-    if (status.writing) return json(res, 409, { error: 'Another fix is being applied right now.' });
+    if (body.confirm !== true) return json(res, 400, { error: t('Confirm the change first.') });
+    if (!status.online) return json(res, 503, { error: t('The WING is not reachable.') });
+    if (status.writing) return json(res, 409, { error: t('Patchbook is sending something else to the console right now. Try again in a moment.') });
     status.writing = true;
     broadcast('status', status);
     try {
       if (route === 'POST /api/fixes/undo') {
         const entry = store.data.fixLog?.[0];
-        if (!entry || entry.undone) return json(res, 400, { error: 'There is no fix to undo.' });
+        if (!entry || entry.undone) return json(res, 400, { error: t('There is no fix to undo.') });
         const { restored, skipped, failed } = await undoChanges(wing, entry.changes);
         const at = new Date().toISOString();
         // Keep whatever couldn't be put back, so Undo stays available to retry it.
@@ -400,48 +462,94 @@ async function api(req, res, url) {
         if (!failed.length) entry.undone = at;
         if (restored.length || skipped.length) {
           store.data.history.unshift({ at, changes: [
-            ...restored.map((c) => ({ kind: 'fix', text: `Undo: ${c.label} back to ${c.fromText}` })),
-            ...skipped.map((c) => ({ kind: 'fix', text: `Undo skipped (changed again since): ${c.label}` })),
+            ...restored.map((c) => ({ kind: 'fix', ...msg('Undo: {what} back to {from}', storedText(c)) })),
+            ...skipped.map((c) => ({ kind: 'fix', ...msg('Undo skipped (changed again since): {what}', storedText(c)) })),
           ] });
         }
         store.save();
         await sync().catch(() => {});
         if (failed.length) {
-          return json(res, 502, { error: `The console didn’t answer for ${failed.length} setting(s), so they were not put back: ${failed.map((c) => c.label).join('; ')}. Undo is still available to try again.` });
+          return json(res, 502, { error: t('The console didn’t answer for {n} setting(s), so they were not put back: {list}. Undo is still available to try again.', { n: failed.length, list: failed.map((c) => t('{what}', storedText(c))).join('; ') }) });
         }
-        return json(res, 200, { restored: restored.length, skipped: skipped.map((c) => c.label) });
+        return json(res, 200, { restored: restored.length, skipped: skipped.map((c) => t('{what}', storedText(c))) });
       }
 
       // Only changes that a fresh check of the console still proposes, with the same before/after
       // values the user saw, may be written. Nothing else can be sent through this route.
       const wanted = Array.isArray(body.changes) ? body.changes : [];
-      if (!wanted.length) return json(res, 400, { error: 'Choose at least one fix.' });
+      if (!wanted.length) return json(res, 400, { error: t('Choose at least one fix.') });
       // Re-read the whole console first, so names, routing and the empty test channel are current.
-      try { await sync(); } catch (err) { return json(res, 409, { error: `Couldn’t re-read the console before writing: ${err.message}` }); }
-      const fresh = await checkConsole(wing, store.data.snapshot);
+      try { await sync(); } catch (err) { return json(res, 409, { error: t('Couldn’t re-read the console before writing: {why}', { why: errText(err) }) }); }
+      const fresh = await checkConsole(wing, store.data.snapshot, t);
       const allowed = new Map(fresh.findings.flatMap((f) => f.changes).map((c) => [c.address, c]));
       const same = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-6 : String(a) === String(b));
       const plan = [];
       for (const w of wanted) {
         const c = allowed.get(w?.address);
-        if (!c) return json(res, 400, { error: `${w?.address ?? 'That'} is not one of the proposed fixes, so Patchbook won’t write it.` });
+        if (!c) return json(res, 400, { error: t('{what} is not one of the proposed fixes, so Patchbook won’t write it.', { what: w?.address ?? '?' }) });
         if (!same(c.to, w.to) || !same(c.from, w.from)) {
-          return json(res, 409, { error: 'The console changed since you checked. Press “Check console” and review the fixes again.' });
+          return json(res, 409, { error: t('The console changed since you checked. Press “Check console” and review the fixes again.') });
         }
         plan.push(c);
       }
-      const result = await applyChanges(wing, store.data.snapshot, plan);
+      const result = await applyChanges(wing, store.data.snapshot, plan, t);
       if (!result.ok) return json(res, 409, { error: result.error });
       const at = new Date().toISOString();
       (store.data.fixLog ??= []).unshift({ id: randomUUID().slice(0, 8), at, changes: result.applied });
       store.data.fixLog.length = Math.min(store.data.fixLog.length, 20);
-      store.data.history.unshift({ at, changes: result.applied.map((c) => ({ kind: 'fix', text: `Fixed: ${c.label}: ${c.fromText} → ${c.toText}` })) });
+      store.data.history.unshift({ at, changes: result.applied.map((c) => ({ kind: 'fix', ...msg('Fixed: {what}: {from} → {to}', storedText(c)) })) });
       store.save();
       await sync().catch(() => {});
       return json(res, 200, { applied: result.applied.length });
     } finally {
       status.writing = false;
       broadcast('status', status);
+    }
+  }
+
+  // ---- Recording: read the WING's SD card and USB stick recorders, and press their buttons ----
+  if (route === 'GET /api/recorder') {
+    if (!status.online) return json(res, 503, { error: t('The WING is not reachable, so the recorders can’t be read.') });
+    // Routing changes rarely: read it on open (?full) and every 30 s; status on every poll.
+    const full = url.searchParams.has('full') || !recorderRouting.v || Date.now() - recorderRouting.at > 30000;
+    const r = await readRecorder(wing, { routing: full });
+    if (full) Object.assign(recorderRouting, { v: r.v, at: Date.now() });
+    const model = recorderModel({ ...r.v, at: r.at }, recorderRouting.v, store.data.snapshot, t);
+    // Offline copies saved before Patchbook read the recorders don't have their routing.
+    model.routingMissing = OFFLINE && !offlinePatch.image.params['/io/out/CRD/1/grp'];
+    if (model.routingMissing) model.warnings = model.warnings.filter((w) => !w.routing);
+    return json(res, 200, model);
+  }
+
+  if (route === 'POST /api/recorder') {
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: t('Send JSON.') });
+    const body = await readBody(req);
+    if (body.confirm !== true) return json(res, 400, { error: t('Confirm first.') });
+    const target = String(body.target ?? '');
+    const action = String(body.action ?? '');
+    if (!actionsFor(target)?.[action]) return json(res, 400, { error: t('Unknown recorder button.') });
+    if (!status.online) return json(res, 503, { error: t('The WING is not reachable.') });
+    if (status.writing) return json(res, 409, { error: t('Patchbook is sending something else to the console right now. Try again in a moment.') });
+    status.writing = true;
+    broadcast('status', status);
+    try {
+      const result = await recorderAction(wing, { target, action, seen: body.seen ? str(body.seen, 10) : null }, t);
+      // Every command that reached the console is logged, confirmed or not.
+      if (result.ok || result.sent) {
+        const what = { t: target === 'stick' ? 'the USB stick recorder' : `SD card ${target.slice(2)}` }; // 'SD card 1' carries its article in Portuguese
+        const vars = { button: { t: actionsFor(target)[action].label }, what, state: { t: stateText(result.after) } };
+        store.data.history.unshift({ at: new Date().toISOString(), changes: [{ kind: 'rec', ...(result.ok
+          ? msg('Recording: pressed {button} on {what} from Patchbook (now {state})', vars)
+          : msg('Recording: pressed {button} on {what} from Patchbook, but the console didn’t confirm it (still {state})', vars)) }] });
+        store.data.history.length = Math.min(store.data.history.length, 200);
+        store.save();
+        broadcast('state', publicState());
+      }
+      if (!result.ok) return json(res, result.code ?? 502, { error: result.error });
+      return json(res, 200, { state: result.after });
+    } finally {
+      status.writing = false;
+      broadcast('status', status); // the state sent above still said "writing"
     }
   }
 
@@ -457,7 +565,7 @@ async function api(req, res, url) {
   if (route === 'GET /api/export.csv') {
     const date = (store.data.snapshot?.at ?? new Date().toISOString()).slice(0, 10);
     res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': `attachment; filename="patch-sheet-${date}.csv"` });
-    return res.end(csv());
+    return res.end(csv(undefined, undefined, t));
   }
 
   json(res, 404, { error: 'Not found' });
@@ -482,7 +590,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+server.listen(PORT, () => { // all addresses, IPv4 and IPv6 (browsers may try ::1 for localhost)
   console.log(`\nPatchbook${DEMO ? ' (demo — simulated WING)' : OFFLINE ? ` (offline — practising on "${offlinePatch.name}", nothing reaches the real WING)` : ''} is running:`);
   console.log(`  This computer:  http://localhost:${PORT}`);
   for (const addrs of Object.values(os.networkInterfaces())) {

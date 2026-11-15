@@ -287,3 +287,53 @@ input[type="search"] { min-width: 260px; flex: 0 1 340px; }
 .print-title { display: none; }
 /* Channel with no name of its own: shows the input's name, as the console does. */
 .inherited { color: var(--muted); font-style: italic; font-weight: 500; }
+
+/* ---- recording ---- */
+.count.rec { background: var(--danger); color: #fff; animation: rec-blink 1.4s steps(2, start) infinite; }
+@keyframes rec-blink { to { opacity: .35; } }
+.rec-cards { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin-bottom: 18px; }
+.rec-card.recording { border-color: color-mix(in srgb, var(--danger) 70%, var(--line)); }
+.rec-clock { font-family: var(--mono); font-size: 30px; font-weight: 600; letter-spacing: .02em; }
+.rec-card.recording .rec-clock { color: #ff8a82; }
+.rec-facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-size: 13px; }
+.rec-facts dt { color: var(--muted); }
+.rec-facts dd { margin: 0; overflow-wrap: anywhere; }
+.pill.rec-state { background: var(--surface-2); color: #c9cdd6; }
+.pill.rec-state.st-REC { background: var(--danger); color: #fff; }
+.pill.rec-state.st-PPAUSE, .pill.rec-state.st-PAUSE { background: color-mix(in srgb, #e8cc2e 25%, transparent); color: #f0dc70; }
+.pill.rec-state.st-ERROR { background: color-mix(in srgb, var(--danger) 25%, transparent); color: #ff8a82; }
+.btn.rec-btn { color: #ff8a82; border-color: color-mix(in srgb, var(--danger) 55%, var(--line)); font-weight: 600; }
+.rec-warnings { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; }
+.rec-warnings li { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+.rec-warnings li.warn { border-left-color: var(--danger); }
+.rec-warnings li.info { border-left-color: var(--accent); }
+.rec-sec { margin-bottom: 10px; }
+.rec-sec summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.rec-tracks td.src { white-space: nowrap; }
+.rec-card .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.rec-card .row:empty { display: none; }
+@media (prefers-reduced-motion: reduce) { .count.rec { animation: none; } }
+
+/* ---- channels as squares (same look as the stage box) ---- */
+.seg { display: inline-flex; }
+.seg .btn { border-radius: 0; }
+.seg .btn:first-child { border-radius: 8px 0 0 8px; }
+.seg .btn:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
+.seg .btn[aria-pressed="true"] { background: var(--surface-2); border-color: var(--accent); color: var(--text); position: relative; }
+.ch-grid + .section-title { margin-top: 22px; }
+.ch-tile { cursor: pointer; min-height: 132px; text-align: left; }
+.ch-tile:hover { border-color: #3d4452; }
+.ch-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ch-tile .to { font-size: 12px; }
+.ch-tile .fdr { font-size: 12px; display: flex; gap: 6px; align-items: baseline; }
+.ch-tile .fdr .lbl { color: var(--muted); }
+.ch-tile .fdr .num { color: var(--text); }
+.ch-tile .note { font-size: 12px; color: #c9cdd6; overflow-wrap: anywhere; border-top: 1px dashed var(--line); padding-top: 4px; }
+.print-only { display: none; }
+.note-form { display: grid; gap: 6px; }
+.note-form label { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.note-form .row { margin-top: 10px; }
+@media print {
+  .ch-grid, #view-patch .section-title { display: none !important; }
+  .print-only { display: block; }
+}

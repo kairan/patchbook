@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,22 +17,23 @@
     <div class="status" id="status" role="status" aria-live="polite"></div>
     <div class="top-actions">
       <span class="synced" id="synced"></span>
-      <button class="btn primary" id="syncBtn" type="button">Sync from WING</button>
+      <button class="btn primary" id="syncBtn" type="button" data-i18n>Sync from WING</button>
     </div>
   </header>
 
   <nav class="tabs" role="tablist">
-    <button role="tab" data-view="patch" aria-selected="true">Patch sheet</button>
-    <button role="tab" data-view="stagebox">Stage box</button>
-    <button role="tab" data-view="buses">Buses</button>
-    <button role="tab" data-view="mains">Mains</button>
-    <button role="tab" data-view="matrix">Matrix</button>
-    <button role="tab" data-view="dca">DCA</button>
-    <button role="tab" data-view="fx">Effects</button>
-    <button role="tab" data-view="fixes">Fixes</button>
-    <button role="tab" data-view="saved">Saved <span class="count" id="savedCount" hidden></span></button>
-    <button role="tab" data-view="changes">Changes <span class="count" id="changeCount" hidden></span></button>
-    <button role="tab" data-view="settings">Settings</button>
+    <button role="tab" data-view="patch" aria-selected="true"><span data-i18n>Channels</span></button>
+    <button role="tab" data-view="stagebox"><span data-i18n>Stage box</span></button>
+    <button role="tab" data-view="buses"><span data-i18n>Buses</span></button>
+    <button role="tab" data-view="mains"><span data-i18n>Mains</span></button>
+    <button role="tab" data-view="matrix"><span data-i18n>Matrix</span></button>
+    <button role="tab" data-view="dca"><span data-i18n>DCA</span></button>
+    <button role="tab" data-view="fx"><span data-i18n>Effects</span></button>
+    <button role="tab" data-view="record"><span data-i18n>Recording</span> <span class="count rec" id="recCount" hidden>REC</span></button>
+    <button role="tab" data-view="fixes"><span data-i18n>Fixes</span></button>
+    <button role="tab" data-view="saved"><span data-i18n>Saved</span> <span class="count" id="savedCount" hidden></span></button>
+    <button role="tab" data-view="changes"><span data-i18n>Changes</span> <span class="count" id="changeCount" hidden></span></button>
+    <button role="tab" data-view="settings"><span data-i18n>Settings</span></button>
   </nav>
 
   <div class="toast" id="toast" role="alert" hidden></div>
@@ -40,122 +41,164 @@
   <main>
     <section id="view-patch" class="view">
       <div class="toolbar">
-        <input type="search" id="search" placeholder="Search name, input, mic, notes…" aria-label="Search channels">
-        <label class="check"><input type="checkbox" id="showEmpty" checked> Show unpatched</label>
-        <label class="check"><input type="checkbox" id="showAux" checked> Aux inputs</label>
+        <input type="search" id="search" placeholder="Search name, input, mic, notes…" data-i18n-ph aria-label="Search channels">
+        <label class="check"><input type="checkbox" id="showEmpty" checked> <span data-i18n>Show unpatched</span></label>
+        <label class="check"><input type="checkbox" id="showAux" checked> <span data-i18n>Aux inputs</span></label>
+        <div class="seg" role="group" aria-label="View">
+          <button class="btn" type="button" id="viewGrid" data-i18n>Squares</button><button class="btn" type="button" id="viewTable" data-i18n>Table</button>
+        </div>
         <span class="spacer"></span>
-        <button class="btn" type="button" id="savePatchBtn">Save patch…</button>
-        <a class="btn" href="/api/export.csv" download>Export CSV</a>
-        <button class="btn" type="button" onclick="window.print()">Print</button>
+        <button class="btn" type="button" id="savePatchBtn" data-i18n>Save patch…</button>
+        <a class="btn" href="/api/export.csv" id="exportCsv" download data-i18n>Export CSV</a>
+        <button class="btn" type="button" onclick="window.print()" data-i18n>Print</button>
       </div>
       <div id="patchBody"></div>
     </section>
 
     <section id="view-stagebox" class="view" hidden>
       <p class="hint" id="sbHint"></p>
-      <h2 class="section-title">Inputs</h2>
+      <h2 class="section-title" data-i18n>Inputs</h2>
       <div class="stagebox" id="stagebox"></div>
-      <h2 class="section-title">Outputs</h2>
+      <h2 class="section-title" data-i18n>Outputs</h2>
       <div class="stagebox outs" id="stageboxOuts"></div>
       <div id="otherOuts"></div>
     </section>
 
     <section id="view-buses" class="view" hidden>
-      <p class="hint">Each bus with what is sent to it (send level, pre or post fader) and where it goes out. Monitor mixes, reverbs and the stream usually live here.</p>
+      <p class="hint" data-i18n>Each bus with what is sent to it (send level, pre or post fader) and where it goes out. Monitor mixes, reverbs and the stream usually live here.</p>
       <div id="buses"></div>
     </section>
 
     <section id="view-mains" class="view" hidden>
-      <p class="hint">The main mixes: what feeds each one, its processing and delay, and the outputs it drives.</p>
+      <p class="hint" data-i18n>The main mixes: what feeds each one, its processing and delay, and the outputs it drives.</p>
       <div id="mains"></div>
     </section>
 
     <section id="view-matrix" class="view" hidden>
-      <p class="hint">Matrices mix buses and mains into extra feeds, such as a lobby speaker, a delay line or a recording.</p>
+      <p class="hint" data-i18n>Matrices mix buses and mains into extra feeds, such as a lobby speaker, a delay line or a recording.</p>
       <div id="matrix"></div>
     </section>
 
     <section id="view-dca" class="view" hidden>
-      <p class="hint">DCAs move several faders at once. Mute groups mute several channels at once. Members come from each channel's DCA and mute group settings.</p>
+      <p class="hint" data-i18n>DCAs move several faders at once. Mute groups mute several channels at once. Members come from each channel's DCA and mute group settings.</p>
       <div id="dca"></div>
     </section>
 
     <section id="view-fx" class="view" hidden>
-      <p class="hint">The 16 effect slots, what is loaded in each, and which channel or bus uses it.</p>
+      <p class="hint" data-i18n>The 16 effect slots, what is loaded in each, and which channel or bus uses it.</p>
       <div id="fx"></div>
     </section>
 
+    <section id="view-record" class="view" hidden>
+      <div class="fix-banner" role="note" id="recBanner" data-i18n>
+        <b>The Record, Pause, Stop and Marker buttons press the console’s own recorder buttons.</b> Everything else here only reads.
+        Each press asks you to confirm and is checked on the console. They never touch the mix, the routing or the card settings,
+        and never play back, format or delete anything.
+      </div>
+      <div class="toolbar">
+        <span class="hint inline" id="recRead"></span>
+        <span class="spacer"></span>
+        <button class="btn" type="button" id="recRefresh" data-i18n>Read again</button>
+      </div>
+      <div id="recWarnings"></div>
+      <div class="cards rec-cards" id="recorders"></div>
+      <h2 class="section-title" data-i18n>What each track records</h2>
+      <p class="hint" data-i18n>Change these on the desk: <b>Routing → Outputs</b>, groups <b>WLIVE REC</b> (SD cards), <b>RECORDER</b> (USB stick) and <b>USB</b> (computer). The SD card and USB record each input after its gain, before EQ, compressor and fader.</p>
+      <div id="recTracks"></div>
+    </section>
+
     <section id="view-fixes" class="view" hidden>
-      <div class="fix-banner" role="note" id="fixBanner">
+      <div class="fix-banner" role="note" id="fixBanner" data-i18n>
         <b>This tab can change the console.</b> Everything else in Patchbook only reads. Fixes are written only when you press
         <b>Apply</b> and confirm, each one is read back to make sure it took, and <b>Undo</b> puts the old values back.
         They change the live sound straight away, so avoid applying them during a service.
       </div>
       <div class="toolbar">
-        <button class="btn" type="button" id="checkFixesBtn">Check console</button>
+        <button class="btn" type="button" id="checkFixesBtn" data-i18n>Check console</button>
         <span class="hint inline" id="fixesChecked"></span>
         <span class="spacer"></span>
-        <button class="btn" type="button" id="undoFixBtn" hidden>Undo last fix</button>
-        <button class="btn primary" type="button" id="applyFixesBtn" disabled>Apply selected fixes</button>
+        <button class="btn" type="button" id="undoFixBtn" hidden data-i18n>Undo last fix</button>
+        <button class="btn primary" type="button" id="applyFixesBtn" disabled data-i18n>Apply selected fixes</button>
       </div>
       <div id="fixes"></div>
-      <dialog id="fixDialog" class="dialog" aria-labelledby="fixDialogTitle">
-        <form method="dialog">
-          <h2 id="fixDialogTitle">Change the console?</h2>
-          <p id="fixDialogLead"></p>
-          <ul id="fixDialogList" class="dialog-list"></ul>
-          <p class="dialog-warn">This changes the live sound right away.</p>
-          <div class="row end">
-            <button class="btn" value="cancel" type="submit">Cancel</button>
-            <button class="btn primary danger-fill" value="ok" type="submit" id="fixDialogOk">Yes, change the console</button>
-          </div>
-        </form>
-      </dialog>
     </section>
 
     <section id="view-saved" class="view" hidden>
       <form id="saveForm" class="save-form">
-        <input id="saveName" maxlength="80" placeholder="Name this patch, e.g. Easter Sunday 2027" aria-label="Patch name" autocomplete="off">
-        <button class="btn primary" type="submit">Save current patch</button>
+        <input id="saveName" maxlength="80" placeholder="Name this patch, e.g. Easter Sunday 2027" data-i18n-ph aria-label="Patch name" autocomplete="off">
+        <button class="btn primary" type="submit" data-i18n>Save current patch</button>
       </form>
-      <p class="hint">Saving keeps a copy of the patch as it was at the last sync (channels, inputs, 48V and your notes). Open one later to print it, or to see what's different on the console now. Each one also keeps an offline copy: at home, run <code>node server.js --offline</code> to practise on it without the console.</p>
+      <p class="hint" data-i18n>Saving keeps a copy of the patch as it was at the last sync (channels, inputs, 48V and your notes). Open one later to print it, or to see what's different on the console now. Each one also keeps an offline copy: at home, run <code>node server.js --offline</code> to practise on it without the console.</p>
       <div id="savedList"></div>
       <div id="savedDetail"></div>
     </section>
 
     <section id="view-changes" class="view" hidden>
-      <p class="hint">Every sync compares the console with the last one. Renames, re-patches, colour changes and 48V switches show up here.</p>
+      <p class="hint" data-i18n>Every sync compares the console with the last one. Renames, re-patches, colour changes and 48V switches show up here.</p>
       <div id="changes"></div>
     </section>
 
     <section id="view-settings" class="view" hidden>
       <form id="settingsForm" class="panel">
-        <h2>Console</h2>
-        <label for="wingIp">WING IP address</label>
+        <h2 data-i18n>Console</h2>
+        <label for="wingIp" data-i18n>WING IP address</label>
         <div class="row">
           <input id="wingIp" inputmode="decimal" placeholder="192.168.1.50" autocomplete="off">
-          <button class="btn" type="button" id="findBtn">Find on network</button>
+          <button class="btn" type="button" id="findBtn" data-i18n>Find on network</button>
         </div>
-        <p class="hint">On the WING: <b>Setup → Remote</b> shows the IP. This computer must be on the same network as the console.</p>
+        <p class="hint" data-i18n>Patchbook finds the WING by itself when it is on the same network (cable or Wi-Fi). Press <b>Find on network</b> to look now. If that doesn’t work, the IP is under <b>Setup → Remote</b> on the WING.</p>
         <ul id="found" class="found"></ul>
 
-        <label for="sbPort">S32 is connected to</label>
+        <label for="sbPort" data-i18n>S32 is connected to</label>
         <select id="sbPort">
           <option value="A">AES50 A</option>
           <option value="B">AES50 B</option>
           <option value="C">AES50 C</option>
         </select>
 
-        <div class="row end"><button class="btn primary" type="submit">Save</button></div>
+        <label for="langSel" data-i18n>Language</label>
+        <select id="langSel"><option value="pt">Português</option><option value="en">English</option></select>
+
+        <div class="row end"><button class="btn primary" type="submit" data-i18n>Save</button></div>
       </form>
       <div class="panel muted">
-        <h2>Safe to use during service</h2>
-        <p>Patchbook only <em>reads</em> from the console. It never moves faders, mutes, renames or re-patches anything on the WING.</p>
-        <p>The one exception is the <b>Fixes</b> tab: it changes the settings listed there, only after you confirm, and can undo them.</p>
+        <h2 data-i18n>Safe to use during service</h2>
+        <p data-i18n>Patchbook only <em>reads</em> from the console. It never moves faders, mutes, renames or re-patches anything on the WING.</p>
+        <p data-i18n>Two exceptions, both only after you confirm: the <b>Fixes</b> tab changes the settings listed there (and can undo them), and the <b>Recording</b> tab presses Record, Pause, Stop and Marker on the console’s recorders.</p>
         <p id="consoleInfo"></p>
       </div>
     </section>
   </main>
+
+  <dialog id="fixDialog" class="dialog" aria-labelledby="fixDialogTitle">
+    <form method="dialog">
+      <h2 id="fixDialogTitle" data-i18n>Change the console?</h2>
+      <p id="fixDialogLead"></p>
+      <ul id="fixDialogList" class="dialog-list"></ul>
+      <p class="dialog-warn" id="fixDialogWarn" data-i18n>This changes the live sound right away.</p>
+      <div class="row end">
+        <button class="btn" value="cancel" type="submit" data-i18n>Cancel</button>
+        <button class="btn primary danger-fill" value="ok" type="submit" id="fixDialogOk" data-i18n>Yes, change the console</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="noteDialog" class="dialog" aria-labelledby="noteDialogTitle">
+    <form method="dialog" class="note-form">
+      <h2 id="noteDialogTitle"></h2>
+      <p class="hint" id="noteDialogSub"></p>
+      <label for="noteMic" data-i18n>Mic / DI</label>
+      <input id="noteMic" maxlength="80" autocomplete="off">
+      <label for="noteStand" data-i18n>Stand / where</label>
+      <input id="noteStand" maxlength="80" autocomplete="off">
+      <label for="noteText" data-i18n>Notes</label>
+      <input id="noteText" maxlength="500" autocomplete="off">
+      <div class="row end">
+        <button class="btn" value="cancel" type="submit" data-i18n>Cancel</button>
+        <button class="btn primary" value="ok" type="submit" data-i18n>Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="app.js"></script>
 </body>

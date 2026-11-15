@@ -1,5 +1,14 @@
-import { WING_COLORS, faderText, GROUP_LABELS, fxLabel } from './labels.js';
+import { WING_COLORS, faderText, GROUP_LABELS, fxLabel, fmtDuration, stateText } from './labels.js';
 import { mixModel, withLive } from './mix.js';
+import { translator, normLang, showMsg } from './i18n.js';
+
+// Language: Portuguese unless this browser picked English in Settings.
+let lang = 'pt';
+try { lang = normLang(localStorage.getItem('patchbook.lang')); } catch {}
+const t = translator(lang);
+const LOCALE = lang === 'pt' ? 'pt-BR' : 'en';
+/** Singular/plural: tn(n, '1 change', '{n} changes'). */
+const tn = (n, one, many, vars = {}) => t(n === 1 ? one : many, { n, ...vars });
 
 let state = null;
 let serverDown = false; // the page lost its connection to the Patchbook server itself
@@ -16,13 +25,29 @@ function toast(text, good = false) {
 }
 
 async function api(method, url, body) {
-  const res = await fetch(url, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const headers = { 'x-lang': lang, ...(body ? { 'content-type': 'application/json' } : {}) };
+  const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw new Error(data.error || t('Request failed ({code})', { code: res.status }));
   return data;
 }
 
-const when = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const when = (iso) => new Date(iso).toLocaleString(LOCALE, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+// ---- fixed page text ---------------------------------------------------------
+// Elements marked data-i18n keep their English text as the key (whitespace collapsed).
+for (const el of document.querySelectorAll('[data-i18n]')) {
+  el.dataset.i18nSrc = el.innerHTML.replace(/\s+/g, ' ').trim();
+  el.innerHTML = t(el.dataset.i18nSrc);
+}
+for (const el of document.querySelectorAll('[data-i18n-ph]')) el.placeholder = t(el.placeholder);
+document.documentElement.lang = LOCALE;
+$('exportCsv').href = `/api/export.csv?lang=${lang}`;
+$('langSel').value = lang;
+$('langSel').addEventListener('change', () => {
+  try { localStorage.setItem('patchbook.lang', $('langSel').value); } catch {}
+  location.reload();
+});
 
 // ---- tabs -----------------------------------------------------------------
 function showView(view) {
@@ -35,6 +60,7 @@ for (const b of document.querySelectorAll('.tabs button')) {
     showView(b.dataset.view);
     if (state) MIX_VIEWS[b.dataset.view]?.(); // pick up live changes made while the tab was hidden
     if (b.dataset.view === 'fixes' && state?.status?.online && !fixState.checkedAt) checkFixes();
+    if (b.dataset.view === 'record') readRecorders(true);
   });
 }
 try { showView(localStorage.getItem('patchbook.view') || 'patch'); } catch { showView('patch'); }
@@ -45,23 +71,23 @@ function renderStatus() {
   const el = $('status');
   el.className = `status ${status.online && !serverDown ? 'online' : settings.wingIp || serverDown ? 'offline' : ''}`;
   const label = serverDown
-    ? 'Patchbook stopped on the booth computer: start it again (node server.js)'
+    ? t('Patchbook stopped on the booth computer: start it again (node server.js)')
     : status.online
       ? state.offline
-        ? `Offline copy of “${esc(state.offline.name)}” · practice only, nothing reaches the real WING`
+        ? t('Offline copy of “{name}” · practice only, nothing reaches the real WING', { name: esc(state.offline.name) })
         : `${esc(status.console?.name || 'WING')} · ${esc(settings.wingIp)}${demo ? ' · demo' : ''}`
-      : settings.wingIp ? `Can't reach WING at ${esc(settings.wingIp)}` : 'No console set up';
+      : settings.wingIp ? t('Can’t reach WING at {ip}', { ip: esc(settings.wingIp) }) : t('No console set up');
   el.innerHTML = `<span class="dot"></span><span>${label}</span>`;
-  $('synced').textContent = snapshot ? `Synced ${when(snapshot.at)}` : '';
+  $('synced').textContent = snapshot ? t('Synced {when}', { when: when(snapshot.at) }) : '';
   const btn = $('syncBtn');
   btn.disabled = !status.online || status.syncing;
-  btn.textContent = status.syncing ? 'Syncing…' : 'Sync from WING';
+  btn.textContent = t(status.syncing ? 'Syncing…' : 'Sync from WING');
 }
 
 $('syncBtn').addEventListener('click', async () => {
   try {
     const { changes } = await api('POST', '/api/sync');
-    toast(changes.length ? `Synced — ${changes.length} change${changes.length > 1 ? 's' : ''} since last time (see Changes).` : 'Synced — nothing changed since last time.', true);
+    toast(changes.length ? t(changes.length === 1 ? 'Synced — 1 change since last time (see Changes).' : 'Synced — {n} changes since last time (see Changes).', { n: changes.length }) : t('Synced — nothing changed since last time.'), true);
   } catch (err) { toast(err.message); }
 });
 
@@ -74,20 +100,20 @@ function rowsFor(snap, notes, live = {}, liveStrips = {}) {
 }
 
 function sheetHtml(rows, { editable, title }) {
-  const field = (r, key, label, ph) => editable
+  const field = (r, key, label, ph) => (label = t(label), ph = ph && t(ph), editable)
     ? `<td class="edit ${key === 'notes' ? 'notes-col' : ''}" data-label="${label}"><input class="cell-input" data-ch="${r.key}" data-key="${key}" value="${esc(r.note[key])}" placeholder="${ph}" aria-label="${r.kind === 'aux' ? 'Aux' : 'Ch'} ${r.n} ${label}"></td>`
     : `<td class="edit" data-label="${label}">${esc(r.note[key])}</td>`;
   return `
     <div class="print-title">${esc(title)}</div>
     <table class="sheet">
-      <thead><tr><th>Ch</th><th>Name</th><th>Input</th><th>48V</th><th>Gain</th>${editable ? '<th class="live-col">Live</th>' : ''}<th>Mic / DI</th><th>Stand / where</th><th>Notes</th></tr></thead>
-      <tbody>${rows.map((r, i) => `${r.kind === 'aux' && rows[i - 1]?.kind !== 'aux' ? `<tr class="group-row"><td colspan="${editable ? 9 : 8}">Aux inputs</td></tr>` : ''}
+      <thead><tr><th>Ch</th><th>${t('Name')}</th><th>${t('Input')}</th><th>48V</th><th>${t('Gain')}</th>${editable ? `<th class="live-col">${t('Live')}</th>` : ''}<th>${t('Mic / DI')}</th><th>${t('Stand / where')}</th><th>${t('Notes')}</th></tr></thead>
+      <tbody>${rows.map((r, i) => `${r.kind === 'aux' && rows[i - 1]?.kind !== 'aux' ? `<tr class="group-row"><td colspan="${editable ? 9 : 8}">${t('Aux inputs')}</td></tr>` : ''}
         <tr class="${r.patched ? '' : 'off'}" ${editable ? `data-row="${r.key}"` : ''}>
-          <td class="chnum num" title="${r.kind === 'aux' ? `Aux input ${r.n}` : `Channel ${r.n}`}">${r.chLabel}</td>
-          <td><div class="scribble"><span class="swatch" style="background:${WING_COLORS[r.color]?.hex ?? ''}" title="${esc(WING_COLORS[r.color]?.name ?? '')}"></span>${r.inherited
-            ? `<span class="inherited" title="This channel has no name of its own. Like the console, Patchbook shows the input's name.">${esc(r.label)}</span>`
+          <td class="chnum num" title="${t(r.kind === 'aux' ? 'Aux input {n}' : 'Channel {n}', { n: r.n })}">${r.chLabel}</td>
+          <td><div class="scribble"><span class="swatch" style="background:${WING_COLORS[r.color]?.hex ?? ''}" title="${esc(t(WING_COLORS[r.color]?.name ?? ''))}"></span>${r.inherited
+            ? `<span class="inherited" title="${t('This channel shows the name of its input, as on the console.')}">${esc(r.label)}</span>`
             : `<span>${esc(r.label) || '<span class="hint">—</span>'}</span>`}</div></td>
-          <td class="src">${esc(r.srcLabel)}${r.stereo ? ' <span class="pill st" title="Stereo source: uses both inputs">ST</span>' : ''}${r.srcName && r.srcName !== r.label ? `<small>${esc(r.srcName)}</small>` : ''}</td>
+          <td class="src">${esc(t(r.srcLabel))}${r.stereo ? ` <span class="pill st" title="${t('Stereo source: uses both inputs')}">ST</span>` : ''}${r.srcName && r.srcName !== r.label ? `<small>${esc(r.srcName)}</small>` : ''}</td>
           <td>${r.phantom ? '<span class="pill p48">48V</span>' : ''}</td>
           <td class="num">${r.gain != null && r.patched ? r.gain.toFixed(1) : ''}</td>
           ${editable ? `<td class="live live-col num" data-f="live">${liveHtml(r)}</td>` : ''}
@@ -97,15 +123,15 @@ function sheetHtml(rows, { editable, title }) {
         </tr>`).join('')}
       </tbody>
     </table>
-    ${rows.length ? '' : '<div class="empty"><p>No channels match.</p></div>'}`;
+    ${rows.length ? '' : `<div class="empty"><p>${t('No channels match.')}</p></div>`}`;
 }
 
 function renderPatch() {
   const body = $('patchBody');
   if (!state.snapshot) {
-    body.innerHTML = `<div class="empty"><h2>No patch sheet yet</h2><p>${state.status.online
-      ? 'Press <b>Sync from WING</b> to read the console.'
-      : 'Go to <b>Settings</b> and enter your WING’s IP address.'}</p></div>`;
+    body.innerHTML = `<div class="empty"><h2>${t('No patch sheet yet')}</h2><p>${state.status.online
+      ? t('Press <b>Sync from WING</b> to read the console.')
+      : t('Go to <b>Settings</b> and enter your WING’s IP address.')}</p></div>`;
     return;
   }
   const q = $('search').value.trim().toLowerCase();
@@ -117,8 +143,85 @@ function renderPatch() {
     if (!q) return true;
     return [r.chLabel, r.label, r.name, r.srcLabel, r.srcName, r.note.mic, r.note.stand, r.note.notes].join(' ').toLowerCase().includes(q);
   });
-  body.innerHTML = sheetHtml(rows, { editable: true, title: `Patch sheet — ${state.status.console?.name || 'WING'} — ${when(state.snapshot.at)}` });
+  const title = `${t('Patch sheet')} — ${state.status.console?.name || 'WING'} — ${when(state.snapshot.at)}`;
+  // Squares (like the stage box) on screen; the printed sheet is always the table.
+  body.innerHTML = patchView === 'grid'
+    ? `${gridHtml(rows)}<div class="print-only">${sheetHtml(rows, { editable: false, title })}</div>`
+    : sheetHtml(rows, { editable: true, title });
+  $('viewGrid').setAttribute('aria-pressed', String(patchView === 'grid'));
+  $('viewTable').setAttribute('aria-pressed', String(patchView === 'table'));
 }
+
+// ---- channels as squares --------------------------------------------------
+let patchView = 'grid';
+try { patchView = localStorage.getItem('patchbook.patchView') === 'table' ? 'table' : 'grid'; } catch {}
+for (const [id, v] of [['viewGrid', 'grid'], ['viewTable', 'table']]) {
+  $(id).addEventListener('click', () => {
+    patchView = v;
+    try { localStorage.setItem('patchbook.patchView', v); } catch {}
+    renderPatch();
+  });
+}
+
+function tileHtml(r) {
+  const color = WING_COLORS[r.color]?.hex;
+  const note = [r.note.mic, r.note.stand].filter(Boolean).join(' · ');
+  return `<div class="jack ch-tile ${r.patched ? '' : 'unused'}" data-row="${r.key}" data-edit="${r.key}" role="button" tabindex="0"
+      title="${esc(r.note.notes || t('Tap to add mic, stand and notes'))}">
+    <span class="n">${r.kind === 'aux' ? `Aux ${r.n}` : `Ch ${r.n}`}</span>
+    <span class="badges">${r.stereo ? '<span class="pill st">ST</span>' : ''}${r.phantom ? '<span class="pill p48">48V</span>' : ''}</span>
+    <span class="nm ${r.inherited ? 'inherited' : ''}">${esc(r.label) || '<span class="hint">—</span>'}</span>
+    ${r.patched && r.gain != null ? `<span class="gain num">${r.gain.toFixed(1)} dB</span>` : ''}
+    <span class="to">← <b>${esc(t(r.srcLabel))}</b>${r.srcName && r.srcName !== r.label ? ` ${esc(r.srcName)}` : ''}</span>
+    <span class="fdr"><span class="lbl">${t('Fader')}</span> <span class="num" data-f="live">${liveHtml(r)}</span></span>
+    ${note ? `<span class="note">${esc(note)}</span>` : ''}
+    ${color ? `<span class="bar" style="background:${color}"></span>` : ''}
+  </div>`;
+}
+
+function gridHtml(rows) {
+  const ch = rows.filter((r) => r.kind === 'ch');
+  const aux = rows.filter((r) => r.kind === 'aux');
+  if (!rows.length) return `<div class="empty"><p>${t('No channels match.')}</p></div>`;
+  return `${ch.length ? `<div class="stagebox ch-grid">${ch.map(tileHtml).join('')}</div>` : ''}
+    ${aux.length ? `<h2 class="section-title">${t('Aux inputs')}</h2><div class="stagebox ch-grid">${aux.map(tileHtml).join('')}</div>` : ''}`;
+}
+
+// Tap a square to edit its mic, stand and notes.
+let noteKey = null;
+function openNote(key) {
+  const r = rowsFor(state.snapshot, state.notes).find((x) => x.key === key);
+  if (!r) return;
+  noteKey = key;
+  $('noteDialogTitle').textContent = `${r.kind === 'aux' ? `Aux ${r.n}` : `Ch ${r.n}`} ${r.label || ''}`.trim();
+  $('noteDialogSub').textContent = r.patched ? t('{input} · gain {gain} dB', { input: t(r.srcLabel), gain: r.gain?.toFixed(1) ?? '—' }) : t(r.srcLabel);
+  $('noteMic').value = r.note.mic ?? '';
+  $('noteStand').value = r.note.stand ?? '';
+  $('noteText').value = r.note.notes ?? '';
+  $('noteMic').placeholder = t('e.g. SM58');
+  $('noteStand').placeholder = t('e.g. Pulpit');
+  $('noteDialog').returnValue = '';
+  $('noteDialog').showModal();
+}
+$('patchBody').addEventListener('click', (e) => {
+  const tile = e.target.closest('[data-edit]');
+  if (tile) openNote(tile.dataset.edit);
+});
+$('patchBody').addEventListener('keydown', (e) => {
+  const tile = e.target.closest?.('[data-edit]');
+  if (tile && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openNote(tile.dataset.edit); }
+});
+$('noteDialog').addEventListener('close', async () => {
+  if ($('noteDialog').returnValue !== 'ok' || !noteKey) return;
+  const key = noteKey;
+  const note = { mic: $('noteMic').value.trim(), stand: $('noteStand').value.trim(), notes: $('noteText').value.trim() };
+  try {
+    const res = await api('PUT', `/api/notes/${key}`, note);
+    state.notes[key] = res.note;
+    renderPatch();
+    toast(t('Saved notes for {ch}.', { ch: $('noteDialogTitle').textContent }), true);
+  } catch (err) { toast(t('Couldn’t save Ch {n}: {why}', { n: key, why: err.message })); }
+});
 
 const liveHtml = (r) => r.mute ? '<span class="pill mute">MUTE</span>' : faderText(r.fader);
 
@@ -150,7 +253,7 @@ async function saveNote(ch) {
   try {
     const res = await api('PUT', `/api/notes/${ch}`, note);
     state.notes[ch] = res.note;
-  } catch (err) { toast(`Couldn't save Ch ${ch}: ${err.message}`); }
+  } catch (err) { toast(t('Couldn’t save Ch {n}: {why}', { n: ch, why: err.message })); }
 }
 
 // ---- shared bits for the mix views ------------------------------------------
@@ -171,11 +274,11 @@ const visibleView = () => document.querySelector('.tabs button[aria-selected="tr
 
 function needsSync(el) {
   if (!state.snapshot) {
-    el.innerHTML = `<div class="empty"><h2>Nothing read yet</h2><p>${state.status.online ? 'Press <b>Sync from WING</b> to read the console.' : 'Go to <b>Settings</b> and enter your WING’s IP address.'}</p></div>`;
+    el.innerHTML = `<div class="empty"><h2>${t('Nothing read yet')}</h2><p>${t(state.status.online ? 'Press <b>Sync from WING</b> to read the console.' : 'Go to <b>Settings</b> and enter your WING’s IP address.')}</p></div>`;
     return true;
   }
   if (!state.snapshot.buses) {
-    el.innerHTML = '<div class="empty"><h2>Sync again to see this</h2><p>The last sync was made before Patchbook read buses, mains, matrices, DCAs and effects. Press <b>Sync from WING</b>.</p></div>';
+    el.innerHTML = `<div class="empty"><h2>${t('Sync again to see this')}</h2><p>${t('The last sync was made before Patchbook read buses, mains, matrices, DCAs and effects. Press <b>Sync from WING</b>.')}</p></div>`;
     return true;
   }
   return false;
@@ -183,21 +286,21 @@ function needsSync(el) {
 
 function procChips(x) {
   const c = [];
-  if (x.mono === 1) c.push('<span class="chip">Mono</span>');
-  if (x.mono === 0) c.push('<span class="chip">Stereo</span>');
+  if (x.mono === 1) c.push(`<span class="chip">${t('Mono')}</span>`);
+  if (x.mono === 0) c.push(`<span class="chip">${t('Stereo')}</span>`);
   if (x.eq) c.push('<span class="chip">EQ</span>');
-  if (x.dyn) c.push(`<span class="chip">${esc(x.dyn === 'COMP' ? 'Compressor' : x.dyn)}</span>`);
+  if (x.dyn) c.push(`<span class="chip">${esc(x.dyn === 'COMP' ? t('Compressor') : x.dyn)}</span>`);
   if (x.inserts?.pre) c.push(`<span class="chip fx">${esc(x.inserts.pre)} pre</span>`);
   if (x.inserts?.post) c.push(`<span class="chip fx">${esc(x.inserts.post)} post</span>`);
-  if (x.inserts?.emptyOn) c.push('<span class="chip warn" title="The insert is switched on but no effect is chosen, so it does nothing.">Insert on, no effect</span>');
-  if (x.delay != null) c.push(`<span class="chip">Delay ${esc(x.delay)} ms</span>`);
+  if (x.inserts?.emptyOn) c.push(`<span class="chip warn" title="${t('The insert is switched on but no effect is chosen, so it does nothing.')}">${t('Insert on, no effect')}</span>`);
+  if (x.delay != null) c.push(`<span class="chip">${t('Delay {ms} ms', { ms: esc(x.delay) })}</span>`);
   for (const o of x.outs ?? []) c.push(`<span class="chip out">→ ${esc(o.label)}${o.strip?.side && x.mono !== 1 ? ` (${o.strip.side})` : ''}</span>`);
-  for (const r of x.returns ?? []) c.push(`<span class="chip">Returns on ${esc(r.label)}</span>`);
+  for (const r of x.returns ?? []) c.push(`<span class="chip">${t('Returns on {where}', { where: esc(r.label) })}</span>`);
   return c.join('');
 }
 
 function feedList(feeds, { empty = 'Nothing sent here', showMode = true } = {}) {
-  if (!feeds.length) return `<p class="none">${empty}</p>`;
+  if (!feeds.length) return `<p class="none">${t(empty)}</p>`;
   return `<ul class="feeds">${feeds.map((f) => `
     <li class="${f.mute ? 'muted' : ''}">
       <span class="who">${who(f)}${f.mute ? ' <span class="pill mute">MUTE</span>' : ''}</span>
@@ -212,20 +315,20 @@ function card(x, body, { dim = false } = {}) {
     <header class="card-head">
       <span class="swatch" style="background:${colorOf(x.color)}"></span>
       <span class="card-n">${esc(x.label)}</span>
-      <h3>${esc(x.name) || '<span class="hint">no name</span>'}</h3>
+      <h3>${esc(x.name) || `<span class="hint">${t('no name')}</span>`}</h3>
       <span class="card-state">${stateHtml(x)}</span>
     </header>
     ${body}
   </article>`;
 }
 
-const notInUse = (list) => (list.length ? `<p class="hint idle">Not in use: ${list.map((x) => esc(x.label)).join(', ')}.</p>` : '');
+const notInUse = (list) => (list.length ? `<p class="hint idle">${t('Not in use: {list}.', { list: list.map((x) => esc(x.label)).join(', ') })}</p>` : '');
 
 // ---- stage box ------------------------------------------------------------
 function renderStagebox() {
   const el = $('stagebox');
   const port = state.settings.stageboxPort;
-  $('sbHint').textContent = `The S32 as the WING sees it on ${GROUP_LABELS[port]}: what each input jack feeds, and what each output jack carries.`;
+  $('sbHint').textContent = t('The S32 as the WING sees it on {port}: what each input jack feeds, and what each output jack carries.', { port: GROUP_LABELS[port] });
   const mix = currentMix();
   if (!mix) { el.innerHTML = ''; $('stageboxOuts').innerHTML = ''; $('otherOuts').innerHTML = ''; return; }
   el.innerHTML = mix.stagebox.inputs.map((j) => {
@@ -236,7 +339,7 @@ function renderStagebox() {
       <span class="badges">${j.stereo ? '<span class="pill st">ST</span>' : ''}${j.phantom ? '<span class="pill p48">48V</span>' : ''}</span>
       <span class="nm">${esc(j.name) || '<span class="hint">—</span>'}</span>
       ${j.gain != null && j.feeds.length ? `<span class="gain num">${j.gain.toFixed(1)} dB</span>` : ''}
-      <span class="to">${j.feeds.length ? j.feeds.map((c) => `→ <b>${esc(c.label)}</b> ${esc(c.name)}${c.side ? ` <span class="hint">(${c.side})</span>` : ''}${c.alt ? ' <span class="hint">(alt)</span>' : ''}`).join('<br>') : 'Not used'}</span>
+      <span class="to">${j.feeds.length ? j.feeds.map((c) => `→ <b>${esc(c.label)}</b> ${esc(c.name)}${c.side ? ` <span class="hint">(${c.side})</span>` : ''}${c.alt ? ' <span class="hint">(alt)</span>' : ''}`).join('<br>') : t('Not used')}</span>
       ${color ? `<span class="bar" style="background:${color}"></span>` : ''}
     </div>`;
   }).join('');
@@ -245,15 +348,15 @@ function renderStagebox() {
   $('stageboxOuts').innerHTML = outs.length ? outs.map((o) => {
     const strip = o.strip ? { bus: mix.buses, main: mix.mains, mtx: mix.matrices }[o.strip.kind]?.[o.strip.n - 1] : null;
     return `<div class="jack ${o.src.grp === 'OFF' ? 'unused' : ''}">
-      <span class="n">Out ${o.n}</span>
-      <span class="nm">${o.src.grp === 'OFF' ? '<span class="hint">Off</span>' : esc(o.name) || '<span class="hint">no name</span>'}</span>
-      <span class="to">${o.src.grp === 'OFF' ? 'Nothing assigned' : `← <b>${esc(o.srcLabel)}</b>`}</span>
+      <span class="n">${t('Out {n}', { n: o.n })}</span>
+      <span class="nm">${o.src.grp === 'OFF' ? `<span class="hint">${t('Off')}</span>` : esc(o.name) || `<span class="hint">${t('no name')}</span>`}</span>
+      <span class="to">${o.src.grp === 'OFF' ? t('Nothing assigned') : `← <b>${esc(o.srcLabel)}</b>`}</span>
       ${strip?.color ? `<span class="bar" style="background:${colorOf(strip.color)}"></span>` : ''}
     </div>`;
-  }).join('') : '<p class="hint">Sync again to read the S32 outputs.</p>';
+  }).join('') : `<p class="hint">${t('Sync again to read the S32 outputs.')}</p>`;
 
   const other = mix.otherOutputs.filter((o) => o.src.grp !== 'OFF');
-  $('otherOuts').innerHTML = other.length ? `<h2 class="section-title">Other outputs in use</h2>
+  $('otherOuts').innerHTML = other.length ? `<h2 class="section-title">${t('Other outputs in use')}</h2>
     <ul class="plain">${other.map((o) => `<li><b>${esc(o.label)}</b> ← ${esc(o.srcLabel)}${o.name ? ` · ${esc(o.name)}` : ''}</li>`).join('')}</ul>` : '';
 }
 
@@ -264,7 +367,7 @@ function renderBuses() {
   const mix = currentMix();
   const used = mix.buses.filter((b) => b.name || b.feeds.length || b.outs.length);
   el.innerHTML = `<div class="cards">${used.map((b) => card(b, `
-    <div class="chips">${procChips(b)}${b.mains.some((m) => m.on) ? `<span class="chip">To ${b.mains.map((m, i) => (m.on ? `Main ${i + 1}` : '')).filter(Boolean).join(', ')}</span>` : ''}</div>
+    <div class="chips">${procChips(b)}${b.mains.some((m) => m.on) ? `<span class="chip">${t('To {list}', { list: b.mains.map((m, i) => (m.on ? `Main ${i + 1}` : '')).filter(Boolean).join(', ') })}</span>` : ''}</div>
     ${feedList(b.feeds)}`)).join('')}</div>
     ${notInUse(mix.buses.filter((b) => !used.includes(b)))}`;
 }
@@ -274,7 +377,7 @@ function renderMains() {
   if (needsSync(el)) return;
   const mix = currentMix();
   el.innerHTML = `<div class="cards wide">${mix.mains.map((m) => card(m, `
-    <div class="chips">${procChips(m)}${m.mtx.some((x) => x.on) ? `<span class="chip">To ${m.mtx.map((x, i) => (x.on ? `Matrix ${i + 1}` : '')).filter(Boolean).join(', ')}</span>` : ''}</div>
+    <div class="chips">${procChips(m)}${m.mtx.some((x) => x.on) ? `<span class="chip">${t('To {list}', { list: m.mtx.map((x, i) => (x.on ? `Matrix ${i + 1}` : '')).filter(Boolean).join(', ') })}</span>` : ''}</div>
     ${feedList(m.feeds, { empty: 'Nothing assigned to this main', showMode: false })}`, { dim: !m.feeds.length && !m.outs.length })).join('')}</div>`;
 }
 
@@ -285,15 +388,15 @@ function renderMatrix() {
   const used = mix.matrices.filter((x) => x.used);
   el.innerHTML = used.length
     ? `<div class="cards">${used.map((x) => card(x, `
-        <div class="chips">${procChips(x)}${x.direct ? `<span class="chip">Direct in: ${esc(x.direct)}</span>` : ''}</div>
+        <div class="chips">${procChips(x)}${x.direct ? `<span class="chip">${t('Direct in: {src}', { src: esc(x.direct) })}</span>` : ''}</div>
         ${feedList(x.feeds, { empty: 'Nothing sent to this matrix', showMode: false })}`)).join('')}</div>${notInUse(mix.matrices.filter((x) => !x.used))}`
-    : '<div class="empty"><h2>No matrices in use</h2><p>None of the 8 matrices has a name, a source or an output. That’s normal when the PA is fed straight from the mains.</p></div>';
+    : `<div class="empty"><h2>${t('No matrices in use')}</h2><p>${t('None of the 8 matrices has a name, a source or an output. That’s normal when the PA is fed straight from the mains.')}</p></div>`;
 }
 
 function memberChips(members) {
   return members.length
     ? `<div class="members">${members.map((m) => `<span class="member ${m.mute ? 'muted' : ''}">${who(m)}</span>`).join('')}</div>`
-    : '<p class="none">No members</p>';
+    : `<p class="none">${t('No members')}</p>`;
 }
 
 function renderDca() {
@@ -304,13 +407,13 @@ function renderDca() {
   const groups = mix.muteGroups.filter((g) => g.name || g.members.length || g.mute);
   el.innerHTML = `
     <h2 class="section-title">DCAs</h2>
-    <div class="cards">${dcas.map((d) => card(d, memberChips(d.members))).join('') || '<p class="hint">No DCAs set up.</p>'}</div>
+    <div class="cards">${dcas.map((d) => card(d, memberChips(d.members))).join('') || `<p class="hint">${t('No DCAs set up.')}</p>`}</div>
     ${notInUse(mix.dcas.filter((d) => !dcas.includes(d)))}
-    <h2 class="section-title">Mute groups</h2>
+    <h2 class="section-title">${t('Mute groups')}</h2>
     <div class="cards">${groups.map((g) => `<article class="card ${g.mute ? 'active' : ''}">
-      <header class="card-head"><span class="card-n">${esc(g.label)}</span><h3>${esc(g.name) || '<span class="hint">no name</span>'}</h3>
-        <span class="card-state">${g.mute ? '<span class="pill mute" title="Every member is muted right now">ACTIVE</span>' : '<span class="hint">off</span>'}</span></header>
-      ${memberChips(g.members)}</article>`).join('') || '<p class="hint">No mute groups set up.</p>'}</div>`;
+      <header class="card-head"><span class="card-n">${esc(t(g.label.replace(/\d+$/, '{n}'), { n: g.n }))}</span><h3>${esc(g.name) || `<span class="hint">${t('no name')}</span>`}</h3>
+        <span class="card-state">${g.mute ? `<span class="pill mute" title="${t('Every member is muted right now')}">${t('ACTIVE')}</span>` : `<span class="hint">${t('off')}</span>`}</span></header>
+      ${memberChips(g.members)}</article>`).join('') || `<p class="hint">${t('No mute groups set up.')}</p>`}</div>`;
 }
 
 function renderFx() {
@@ -318,12 +421,12 @@ function renderFx() {
   if (needsSync(el)) return;
   const mix = currentMix();
   const warn = mix.emptyInserts.length
-    ? `<div class="diff-box warn-box">Insert switched on with no effect chosen (does nothing): ${mix.emptyInserts.map((r) => `<b>${esc(r.label)}</b> ${esc(r.name)}`).join(', ')}.</div>` : '';
+    ? `<div class="diff-box warn-box">${t('Insert switched on with no effect chosen (does nothing): {list}.', { list: mix.emptyInserts.map((r) => `<b>${esc(r.label)}</b> ${esc(r.name)}`).join(', ') })}</div>` : '';
   el.innerHTML = `${warn}<div class="cards">${mix.fx.map((f) => `<article class="card ${f.loaded ? '' : 'dim'}">
-      <header class="card-head"><span class="card-n">FX ${f.n}</span><h3>${esc(fxLabel(f.model))}</h3>
+      <header class="card-head"><span class="card-n">FX ${f.n}</span><h3>${esc(t(fxLabel(f.model)))}</h3>
         <span class="card-state">${f.loaded && f.model !== fxLabel(f.model) ? `<span class="hint num">${esc(f.model)}</span>` : ''}</span></header>
-      ${f.loaded ? `<div class="chips"><span class="chip">Mix ${esc(f.mix ?? '?')}%</span>${f.users.length ? '' : '<span class="chip warn">Loaded, not used</span>'}</div>
-        ${f.users.length ? `<ul class="plain">${f.users.map((u) => `<li>${who(u)} <span class="hint">· ${esc(u.where)}</span></li>`).join('')}</ul>` : ''}` : '<p class="none">Empty slot</p>'}
+      ${f.loaded ? `<div class="chips"><span class="chip">${t('Mix {n}%', { n: esc(f.mix ?? '?') })}</span>${f.users.length ? '' : `<span class="chip warn">${t('Loaded, not used')}</span>`}</div>
+        ${f.users.length ? `<ul class="plain">${f.users.map((u) => `<li>${who(u)} <span class="hint">· ${esc(t(u.where))}</span></li>`).join('')}</ul>` : ''}` : `<p class="none">${t('Empty slot')}</p>`}
     </article>`).join('')}</div>`;
 }
 
@@ -342,14 +445,14 @@ function scheduleMixRedraw() {
 // ---- fixes (the only part of the UI that writes to the console) -------------
 const fixState = { checkedAt: null, findings: [], selected: new Set(), busy: false };
 const SEVERITY = { hi: 'Important', mid: 'Improve', low: 'Tidy up', info: 'Note' };
-const FIX_BANNER = $('fixBanner').innerHTML;
+const FIX_BANNER = () => t($('fixBanner').dataset.i18nSrc ?? $('fixBanner').innerHTML);
 const STATUS = { fixable: 'Can fix', manual: 'Do on the desk', ok: 'OK now' };
 
 async function checkFixes() {
   if (fixState.busy) return;
   fixState.busy = true;
   $('checkFixesBtn').disabled = true;
-  $('checkFixesBtn').textContent = 'Checking…';
+  $('checkFixesBtn').textContent = t('Checking…');
   try {
     const res = await api('GET', '/api/fixes');
     fixState.checkedAt = res.checkedAt;
@@ -359,7 +462,7 @@ async function checkFixes() {
   } catch (err) { toast(err.message); }
   fixState.busy = false;
   $('checkFixesBtn').disabled = false;
-  $('checkFixesBtn').textContent = 'Check console';
+  $('checkFixesBtn').textContent = t('Check console');
   renderFixes();
 }
 
@@ -370,18 +473,18 @@ function selectedChanges() {
 function renderFixes() {
   const el = $('fixes');
   const online = state?.status?.online;
-  $('fixesChecked').textContent = fixState.checkedAt ? `Checked ${when(fixState.checkedAt)}` : '';
+  $('fixesChecked').textContent = fixState.checkedAt ? t('Checked {when}', { when: when(fixState.checkedAt) }) : '';
   $('fixBanner').innerHTML = state?.offline
-    ? `<b>Practice copy.</b> Fixes here change only the offline copy of “${esc(state.offline.name)}”, never the real WING. Use it to try fixes before doing them at church.`
-    : FIX_BANNER;
+    ? t('<b>Practice copy.</b> Fixes here change only the offline copy of “{name}”, never the real WING. Use it to try fixes before doing them at church.', { name: esc(state.offline.name) })
+    : FIX_BANNER();
   const lf = state?.lastFix;
   $('undoFixBtn').hidden = !lf || lf.undone;
-  $('undoFixBtn').textContent = lf ? `Undo last fix (${lf.count} change${lf.count === 1 ? '' : 's'}, ${when(lf.at)})` : 'Undo last fix';
+  $('undoFixBtn').textContent = lf ? tn(lf.count, 'Undo last fix (1 change, {when})', 'Undo last fix ({n} changes, {when})', { when: when(lf.at) }) : t('Undo last fix');
   const n = selectedChanges().length;
   $('applyFixesBtn').disabled = !online || !n || state?.status?.writing;
-  $('applyFixesBtn').textContent = n ? `Apply selected fixes (${n} change${n === 1 ? '' : 's'})` : 'Apply selected fixes';
+  $('applyFixesBtn').textContent = n ? tn(n, 'Apply selected fixes (1 change)', 'Apply selected fixes ({n} changes)') : t('Apply selected fixes');
   if (!fixState.checkedAt) {
-    el.innerHTML = `<div class="empty"><h2>Not checked yet</h2><p>${online ? 'Press <b>Check console</b> to compare the console with the review.' : 'The WING isn’t reachable right now.'}</p></div>`;
+    el.innerHTML = `<div class="empty"><h2>${t('Not checked yet')}</h2><p>${t(online ? 'Press <b>Check console</b> to compare the console with the review.' : 'The WING isn’t reachable right now.')}</p></div>`;
     return;
   }
   const order = { fixable: 0, manual: 1, ok: 2 };
@@ -389,19 +492,20 @@ function renderFixes() {
   el.innerHTML = `<div class="fix-list">${list.map((f) => `
     <article class="fix sev-${f.severity} st-${f.status}">
       <header class="fix-head">
-        ${f.status === 'fixable' ? `<input type="checkbox" class="fix-check" id="fix-${f.id}" data-fix="${f.id}" ${fixState.selected.has(f.id) ? 'checked' : ''} aria-label="Fix: ${esc(f.title)}">` : '<span class="fix-check-spacer"></span>'}
+        ${f.status === 'fixable' ? `<input type="checkbox" class="fix-check" id="fix-${f.id}" data-fix="${f.id}" ${fixState.selected.has(f.id) ? 'checked' : ''} aria-label="${esc(f.title)}">` : '<span class="fix-check-spacer"></span>'}
         <label for="fix-${f.id}" class="fix-title">${f.report ? `<span class="fix-n">#${f.report}</span>` : ''}${esc(f.title)}</label>
-        <span class="pill sev">${SEVERITY[f.severity]}</span>
-        <span class="pill status">${STATUS[f.status]}</span>
+        <span class="pill sev">${t(SEVERITY[f.severity])}</span>
+        <span class="pill status">${t(STATUS[f.status])}</span>
       </header>
-      ${f.status === 'ok' ? '' : `<p class="fix-why">${esc(f.why)}</p><p class="fix-what"><b>${f.status === 'fixable' ? 'Fix' : 'What to do'}:</b> ${esc(f.fix)}</p>`}
+      ${f.status === 'ok' ? '' : `<p class="fix-why">${esc(f.why)}</p><p class="fix-what"><b>${t(f.status === 'fixable' ? 'Fix' : 'What to do')}:</b> ${esc(f.fix)}</p>`}
       ${f.changes.length ? `<table class="changes"><tbody>${f.changes.map((c) => `<tr><td>${esc(c.label)}</td><td class="num from">${esc(c.fromText)}</td><td class="arrow">→</td><td class="num to">${esc(c.toText)}</td></tr>`).join('')}</tbody></table>` : ''}
       ${f.items.length ? `<ul class="fix-items">${f.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
     </article>`).join('')}</div>`;
 }
 
-function confirmDialog({ title, lead, items, ok }) {
+function confirmDialog({ title, lead, items, ok, warn = t('This changes the live sound right away.') }) {
   const dlg = $('fixDialog');
+  $('fixDialogWarn').textContent = warn;
   $('fixDialogTitle').textContent = title;
   $('fixDialogLead').textContent = lead;
   $('fixDialogList').innerHTML = items.map((i) => `<li>${i}</li>`).join('');
@@ -423,17 +527,17 @@ $('applyFixesBtn').addEventListener('click', async () => {
   const changes = selectedChanges();
   if (!changes.length) return;
   const ok = await confirmDialog({
-    title: 'Change the console?',
-    lead: `Patchbook will write these ${changes.length} setting${changes.length === 1 ? '' : 's'} to the WING and read each one back. If one doesn’t take, everything is put back.`,
+    title: t('Change the console?'),
+    lead: tn(changes.length, 'Patchbook will write this setting to the WING and read it back. If it doesn’t take, it is put back.', 'Patchbook will write these {n} settings to the WING and read each one back. If one doesn’t take, everything is put back.'),
     items: changes.map((c) => `${esc(c.label)}: <span class="num">${esc(c.fromText)}</span> → <b class="num">${esc(c.toText)}</b>`),
-    ok: `Yes, change ${changes.length} setting${changes.length === 1 ? '' : 's'}`,
+    ok: tn(changes.length, 'Yes, change 1 setting', 'Yes, change {n} settings'),
   });
   if (!ok) return;
   $('applyFixesBtn').disabled = true;
-  $('applyFixesBtn').textContent = 'Applying…';
+  $('applyFixesBtn').textContent = t('Applying…');
   try {
     const res = await api('POST', '/api/fixes/apply', { confirm: true, changes: changes.map(({ address, from, to }) => ({ address, from, to })) });
-    toast(`Done: ${res.applied} setting${res.applied === 1 ? '' : 's'} changed and checked. Undo is available.`, true);
+    toast(tn(res.applied, 'Done: 1 setting changed and checked. Undo is available.', 'Done: {n} settings changed and checked. Undo is available.'), true);
   } catch (err) { toast(err.message); }
   await checkFixes();
 });
@@ -442,17 +546,167 @@ $('undoFixBtn').addEventListener('click', async () => {
   const lf = state.lastFix;
   if (!lf) return;
   const ok = await confirmDialog({
-    title: 'Undo the last fix?',
-    lead: `This puts back the ${lf.count} setting${lf.count === 1 ? '' : 's'} changed ${when(lf.at)}. Settings changed again on the desk since then are left alone.`,
+    title: t('Undo the last fix?'),
+    lead: tn(lf.count, 'This puts back the 1 setting changed {when}. Settings changed again on the desk since then are left alone.', 'This puts back the {n} settings changed {when}. Settings changed again on the desk since then are left alone.', { when: when(lf.at) }),
     items: [],
-    ok: 'Yes, put the old values back',
+    ok: t('Yes, put the old values back'),
   });
   if (!ok) return;
   try {
     const res = await api('POST', '/api/fixes/undo', { confirm: true });
-    toast(`Put back ${res.restored} setting${res.restored === 1 ? '' : 's'}.${res.skipped.length ? ` Left alone (changed since): ${res.skipped.join('; ')}.` : ''}`, !res.skipped.length);
+    toast(`${tn(res.restored, 'Put back 1 setting.', 'Put back {n} settings.')}${res.skipped.length ? ` ${t('Left alone (changed since): {list}.', { list: res.skipped.join('; ') })}` : ''}`, !res.skipped.length);
   } catch (err) { toast(err.message); }
   await checkFixes();
+});
+
+// ---- recording (presses the console's recorder buttons, after confirming) ---------
+const recState = { model: null, error: null, busy: false, readAt: null, again: null };
+const REC_BANNER = () => t($('recBanner').dataset.i18nSrc ?? $('recBanner').innerHTML);
+const REC_TARGET = { sd1: 'SD card 1', sd2: 'SD card 2', stick: 'the USB stick' };
+const recStateText = (st) => (st == null ? t('No answer') : t(stateText(st)).replace(/^./, (c) => c.toUpperCase()));
+const clock = (ms) => {
+  if (ms == null) return '—';
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(sec / 3600)}:${String(Math.floor(sec / 60) % 60).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+};
+
+async function readRecorders(full = false) {
+  if (!state?.status?.online) { renderRecording(); return; }
+  // A read asked for while another runs (Read again, after a button) runs right after it, never dropped.
+  if (recState.busy) { recState.again = recState.again || (full ? 'full' : 'status'); return; }
+  recState.busy = true;
+  try {
+    recState.model = await api('GET', `/api/recorder${full ? '?full=1' : ''}`);
+    recState.error = null;
+    recState.readAt = new Date().toISOString();
+  } catch (err) { recState.error = err.message; }
+  recState.busy = false;
+  renderRecording();
+  if (recState.again) {
+    const again = recState.again;
+    recState.again = null;
+    await readRecorders(again === 'full');
+  }
+}
+
+// While the tab is open, read the recorders every 2 s (elapsed time, free space, state); on other
+// tabs every 15 s, so the REC badge on the tab stays right. A poll is skipped while a read is still
+// running, so a slow console doesn't pile up requests.
+let recPolledAt = 0;
+setInterval(() => {
+  if (document.hidden || recState.busy || !state?.status?.online) return;
+  if (visibleView() !== 'record' && Date.now() - recPolledAt < 15000) return;
+  recPolledAt = Date.now();
+  readRecorders();
+}, 2000);
+
+function recButtons(target, st, ready, actions) {
+  if (!ready) return '';
+  const b = (action, text, cls = '') => `<button class="btn ${cls}" type="button" data-rec="${target}" data-action="${action}" data-seen="${esc(st)}" ${state.status.writing ? 'disabled' : ''}>${t(text)}</button>`;
+  // The server refuses everything but Marker on the card while auto input could switch to ALT (see the warning).
+  if (actions.blocked) return st === 'REC' && actions.marker ? b('MARKER', 'Marker') : '';
+  if (st === 'REC') return [b(actions.pause, 'Pause'), b('STOP', 'Stop', 'danger'), actions.marker ? b('MARKER', 'Marker') : ''].join('');
+  if (st === 'PPAUSE' || st === 'PAUSE') return [b('REC', '● Resume', 'rec-btn'), b('STOP', 'Stop', 'danger')].join('');
+  if (st === 'STOP') return b('REC', '● Record', 'rec-btn');
+  return '';
+}
+
+function recorderCard({ target, title, st, elapsedMs, rows, ready, note, actions }) {
+  return `<article class="card rec-card ${st === 'REC' ? 'recording' : ''}">
+    <header class="card-head"><h3>${esc(title)}</h3><span class="card-state"><span class="pill rec-state st-${esc(st ?? 'none')}">${esc(recStateText(st))}</span></span></header>
+    <div class="rec-clock num">${clock(elapsedMs)}</div>
+    <dl class="rec-facts">${rows.map(([k, v]) => `<dt>${esc(t(k))}</dt><dd>${v}</dd>`).join('')}</dl>
+    ${note ? `<p class="hint">${note}</p>` : ''}
+    <div class="row">${target ? recButtons(target, st, ready, actions) : ''}</div>
+  </article>`;
+}
+
+function trackTable(list, { showRecorded = true } = {}) {
+  return `<table class="sheet rec-tracks"><thead><tr><th>${t('Track')}</th><th>${t('Source')}</th><th>${t('Name')}</th><th>${t('Feeds / note')}</th></tr></thead><tbody>${list.map((x) => {
+    const note = x.off ? `<span class="hint">${t('silent')}</span>`
+      : x.empty ? `<span class="chip warn">${t('Nothing plugged in')}</span>`
+      : x.feeds?.length ? esc(x.feeds.map((f) => `→ ${f}`).join(', ')) : x.strip?.kind === 'main' ? `<span class="chip out">${t('Main mix')}</span>` : '';
+    return `<tr class="${x.off || (showRecorded && x.recorded === false) ? 'off' : ''}"><td class="num">${x.track}</td><td class="src">${esc(t(x.label))}</td><td>${esc(x.name)}</td><td>${showRecorded && x.recorded === false ? `<span class="hint">${t('not recorded (track count)')}</span>` : note}</td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+function renderRecording() {
+  const online = state?.status?.online;
+  const m = recState.model;
+  $('recCount').hidden = !(m && (m.cards.some((c) => c.state === 'REC') || m.stick.state === 'REC'));
+  $('recBanner').innerHTML = state?.offline
+    ? t('<b>Practice copy.</b> The recorder buttons here press a pretend recorder in the offline copy of “{name}”. Nothing is recorded and nothing reaches the real WING.', { name: esc(state.offline.name) })
+    : REC_BANNER();
+  $('recRead').textContent = recState.readAt ? t('Read {when}', { when: new Date(recState.readAt).toLocaleTimeString(LOCALE, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) }) : '';
+  if (!online || !m) {
+    $('recorders').innerHTML = `<div class="empty"><h2>${t(online ? (recState.error ? 'Couldn’t read the recorders' : 'Reading…') : 'The WING isn’t reachable')}</h2><p>${esc(recState.error ?? '')}</p></div>`;
+    $('recWarnings').innerHTML = ''; $('recTracks').innerHTML = '';
+    return;
+  }
+  const warn = [...m.warnings];
+  if (m.routingMissing) warn.unshift({ level: 'info', text: t('This offline copy was saved before Patchbook read the recorders, so the track list below is a placeholder. Save the patch again at church to include it.') });
+  $('recWarnings').innerHTML = warn.length ? `<ul class="rec-warnings">${warn.map((w) => `<li class="${w.level}">${esc(w.text)}</li>`).join('')}</ul>` : `<div class="diff-box same">${t('Recorders look ready.')}</div>`;
+
+  const sdText = { NONE: 'No card', READY: 'Ready', PROTECT: 'Write-protected', ERASE: 'Erasing', ERROR: 'Error' };
+  const cards = m.hasCard ? m.cards.map((c) => {
+    const isFollower = m.linked && c.n === 2;
+    return recorderCard({
+      target: isFollower ? null : `sd${c.n}`,
+      title: t('SD card {n}', { n: c.n }),
+      st: c.state, elapsedMs: c.elapsedMs, ready: c.sd === 'READY' || c.state === 'REC' || c.state === 'PPAUSE',
+      actions: { pause: 'PPAUSE', marker: true, blocked: m.cardBlocked },
+      note: isFollower ? t('Linked to card 1 (64 tracks): it starts and stops with card 1.') : '',
+      rows: [
+        ['Card', `${esc(t(sdText[c.sd] ?? c.sd ?? '—'))}${c.sizeGb ? ` · ${c.sizeGb} GB` : ''}`],
+        ['Time left', c.sd === 'READY' ? fmtDuration(c.freeMs) : '—'],
+        ['Tracks', t('{n} (outputs WLIVE {from}–{to})', { n: c.tracks, from: (c.n - 1) * 32 + 1, to: (c.n - 1) * 32 + c.tracks })],
+        ['Sessions on card', c.sessions ?? '—'],
+        ...(c.state === 'REC' || c.state === 'PPAUSE' ? [['Markers', c.markers ?? 0]] : []),
+      ],
+    });
+  }) : [];
+  const k = m.stick;
+  cards.push(recorderCard({
+    target: 'stick', title: t('USB stick (front port)'), st: k.state, elapsedMs: k.elapsedS != null ? k.elapsedS * 1000 : null,
+    ready: k.state !== 'ERROR' && k.state != null, actions: { pause: 'PAUSE', marker: false },
+    rows: [['Tracks', `${k.tracks}${k.resolution ? ` · ${esc(k.resolution)} bits WAV` : ''}`], ['Folder', esc(k.path || '—')], ...(k.file ? [['File', esc(k.file)]] : [])],
+  }));
+  $('recorders').innerHTML = cards.join('');
+
+  const sections = [];
+  if (m.hasCard) {
+    for (const c of m.cards) {
+      const open = c.n === 1 || m.linked || c.sd === 'READY';
+      sections.push(`<details class="rec-sec" ${open ? 'open' : ''}><summary>${t('SD card {n}', { n: c.n })} · ${t('{n} tracks', { n: c.tracks })}</summary>${trackTable(c.sources)}</details>`);
+    }
+  }
+  sections.push(`<details class="rec-sec" open><summary>${t('USB stick')} · ${t('{n} tracks', { n: k.tracks })}</summary>${trackTable(k.sources)}</details>`);
+  const usbUsed = m.usb.filter((t) => !t.off);
+  sections.push(`<details class="rec-sec"><summary>${t('USB to the computer (Reaper etc.) · {n} of {total} channels carry a signal', { n: usbUsed.length, total: m.usb.length })}</summary>${m.usb.length ? trackTable(m.usb, { showRecorded: false }) : `<p class="hint">${t('Sync from the WING to read the USB outputs.')}</p>`}</details>`);
+  $('recTracks').innerHTML = sections.join('');
+}
+
+$('recRefresh').addEventListener('click', () => readRecorders(true));
+$('recorders').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-rec]');
+  if (!btn) return;
+  const { rec: target, action, seen } = btn.dataset;
+  const where = t(REC_TARGET[target]);
+  const text = {
+    REC: ['Start recording on {where}?', 'The console starts recording on {where} now.', 'Yes, record'],
+    PPAUSE: ['Pause {where}?', 'Recording pauses; Resume carries on in the same session.', 'Yes, pause'],
+    PAUSE: ['Pause {where}?', 'Recording pauses; Resume carries on in the same file.', 'Yes, pause'],
+    STOP: ['Stop recording on {where}?', 'The recording is closed and saved. Pressing Record again starts a new one.', 'Yes, stop'],
+    MARKER: ['Add a marker on {where}?', 'Marks this moment in the recording (for example, the start of the sermon).', 'Yes, add marker'],
+  }[action].map((x) => t(x, { where }));
+  const ok = await confirmDialog({ title: text[0], lead: text[1], items: [], ok: text[2], warn: t(state.offline ? 'Practice copy: nothing reaches the real WING.' : 'This presses the button on the real console. The sound is not affected.') });
+  if (!ok) return;
+  btn.disabled = true;
+  try {
+    const res = await api('POST', '/api/recorder', { confirm: true, target, action, seen });
+    toast(`${where[0].toUpperCase()}${where.slice(1)}: ${t(stateText(res.state))}${action === 'MARKER' ? ` ${t('(marker added)')}` : ''}.`, true);
+  } catch (err) { toast(err.message); }
+  await readRecorders();
 });
 
 // ---- saved patches --------------------------------------------------------
@@ -465,14 +719,14 @@ function renderSaved() {
   $('savedList').innerHTML = list.length
     ? `<ul class="saved-list">${list.map((p) => `
         <li class="saved-item ${p.id === openSavedId ? 'open' : ''}">
-          <div class="meta"><b>${esc(p.name)}</b><span>Saved ${when(p.at)} · ${p.patched} channels patched${p.offlineReady ? ' · <span class="ready" title="Open at home with: node server.js --offline">offline copy</span>' : ''}</span></div>
+          <div class="meta"><b>${esc(p.name)}</b><span>${t('Saved {when} · {n} channels patched', { when: when(p.at), n: p.patched })}${p.offlineReady ? ` · <span class="ready" title="${t('Open at home with: node server.js --offline')}">${t('offline copy')}</span>` : ''}</span></div>
           <div class="actions">
-            <button class="btn" type="button" data-open="${p.id}">${p.id === openSavedId ? 'Close' : 'Open'}</button>
-            <a class="btn" href="/api/saved/${p.id}/export.csv" download>CSV</a>
-            <button class="btn danger" type="button" data-delete="${p.id}" data-name="${esc(p.name)}">Delete</button>
+            <button class="btn" type="button" data-open="${p.id}">${t(p.id === openSavedId ? 'Close' : 'Open')}</button>
+            <a class="btn" href="/api/saved/${p.id}/export.csv?lang=${lang}" download>CSV</a>
+            <button class="btn danger" type="button" data-delete="${p.id}" data-name="${esc(p.name)}">${t('Delete')}</button>
           </div>
         </li>`).join('')}</ul>`
-    : '<div class="empty"><p>No saved patches yet. Sync, then save the patch with a name you’ll recognise later.</p></div>';
+    : `<div class="empty"><p>${t('No saved patches yet. Sync, then save the patch with a name you’ll recognise later.')}</p></div>`;
   if (openSavedId && !list.some((p) => p.id === openSavedId)) { openSavedId = null; $('savedDetail').innerHTML = ''; }
 }
 
@@ -484,13 +738,13 @@ async function openSaved(id) {
     renderSaved();
     const diff = state.snapshot
       ? p.diff.length
-        ? `<div class="diff-box"><h3>Different on the console now (compared with this saved patch)</h3><ul>${p.diff.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>`
-        : '<div class="diff-box same">The console matches this saved patch.</div>'
+        ? `<div class="diff-box"><h3>${t('Different on the console now (compared with this saved patch)')}</h3><ul>${p.diff.map((c) => `<li>${esc(showMsg(t, c))}</li>`).join('')}</ul></div>`
+        : `<div class="diff-box same">${t('The console matches this saved patch.')}</div>`
       : '';
     const rows = rowsFor(p.snapshot, p.notes).filter((r) => r.patched || r.name || r.note.mic || r.note.notes);
     $('savedDetail').innerHTML = `
-      <div class="detail-head"><h2>${esc(p.name)}</h2><span class="hint">Console as of ${when(p.snapshot.at)}</span>
-        <span class="spacer"></span><button class="btn" type="button" id="printSaved">Print</button></div>
+      <div class="detail-head"><h2>${esc(p.name)}</h2><span class="hint">${t('Console as of {when}', { when: when(p.snapshot.at) })}</span>
+        <span class="spacer"></span><button class="btn" type="button" id="printSaved">${t('Print')}</button></div>
       ${diff}
       ${sheetHtml(rows, { editable: false, title: `${p.name} — ${when(p.snapshot.at)}` })}`;
     $('savedDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -501,8 +755,8 @@ $('savedList').addEventListener('click', async (e) => {
   const open = e.target.closest('[data-open]');
   if (open) return openSaved(open.dataset.open);
   const del = e.target.closest('[data-delete]');
-  if (del && confirm(`Delete the saved patch “${del.dataset.name}”? This can’t be undone.`)) {
-    try { await api('DELETE', `/api/saved/${del.dataset.delete}`); toast('Deleted.', true); }
+  if (del && confirm(t('Delete the saved patch “{name}”? This can’t be undone.', { name: del.dataset.name }))) {
+    try { await api('DELETE', `/api/saved/${del.dataset.delete}`); toast(t('Deleted.'), true); }
     catch (err) { toast(err.message); }
   }
 });
@@ -515,7 +769,7 @@ $('saveForm').addEventListener('submit', async (e) => {
   try {
     const p = await api('POST', '/api/saved', { name: $('saveName').value });
     $('saveName').value = '';
-    toast(`Saved “${p.name}”.`, true);
+    toast(t('Saved “{name}”.', { name: p.name }), true);
   } catch (err) { toast(err.message); }
 });
 $('savePatchBtn').addEventListener('click', () => {
@@ -529,8 +783,8 @@ function renderChanges() {
   $('changeCount').hidden = !h.length;
   $('changeCount').textContent = h.length;
   $('changes').innerHTML = h.length
-    ? h.map((e) => `<div class="sync-entry"><h3>${when(e.at)}</h3><ul>${e.changes.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>`).join('')
-    : '<div class="empty"><p>No changes recorded yet. They appear after your second sync.</p></div>';
+    ? h.map((e) => `<div class="sync-entry"><h3>${when(e.at)}</h3><ul>${e.changes.map((c) => `<li>${esc(showMsg(t, c))}</li>`).join('')}</ul></div>`).join('')
+    : `<div class="empty"><p>${t('No changes recorded yet. They appear after your second sync.')}</p></div>`;
 }
 
 // ---- settings -------------------------------------------------------------
@@ -538,33 +792,47 @@ function renderSettings() {
   if (document.activeElement?.id !== 'wingIp') $('wingIp').value = state.settings.wingIp;
   $('sbPort').value = state.settings.stageboxPort;
   const c = state.status.console;
-  $('consoleInfo').textContent = c ? `Connected to ${c.name} (${c.model}), firmware ${c.firmware}, serial ${c.serial}.` : '';
+  $('consoleInfo').textContent = c ? t('Connected to {name} ({model}), firmware {fw}, serial {serial}.', { name: c.name, model: c.model, fw: c.firmware, serial: c.serial }) : '';
 }
 
 $('settingsForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
     const res = await api('POST', '/api/settings', { wingIp: $('wingIp').value, stageboxPort: $('sbPort').value });
-    toast(res.status.online ? `Connected to ${res.status.console.name}.` : 'Saved, but the WING is not answering at that address.', res.status.online);
+    toast(res.status.online ? t('Connected to {name}.', { name: res.status.console.name }) : t('Saved, but the WING is not answering at that address.'), res.status.online);
   } catch (err) { toast(err.message); }
 });
+
+// Find on network: one WING found → connect straight away; several → tap the right one.
+async function connectTo(ip) {
+  $('wingIp').value = ip;
+  try {
+    const res = await api('POST', '/api/settings', { wingIp: ip, stageboxPort: $('sbPort').value });
+    toast(res.status.online ? t('Connected to {name}.', { name: res.status.console.name }) : t('Saved, but the WING is not answering at that address.'), res.status.online);
+    return res.status.online;
+  } catch (err) { toast(err.message); return false; }
+}
 
 $('findBtn').addEventListener('click', async () => {
   const btn = $('findBtn');
   btn.disabled = true;
-  btn.textContent = 'Searching…';
+  btn.textContent = t('Searching…');
+  $('found').innerHTML = '';
   try {
-    const { found } = await api('POST', '/api/discover');
+    const { found, current: was } = await api('POST', '/api/discover');
+    let current = was;
+    if (found.length === 1 && found[0].ip !== current && !state.offline && !state.demo && await connectTo(found[0].ip)) current = found[0].ip;
     $('found').innerHTML = found.length
-      ? found.map((f) => `<li><button class="btn" type="button" data-ip="${esc(f.ip)}"><span>${esc(f.name)}</span><span class="num">${esc(f.ip)}</span></button></li>`).join('')
-      : '<li class="hint">No WING answered. Type the IP from the console’s Setup → Remote screen.</li>';
+      ? `${found.length > 1 ? `<li class="hint">${t('More than one WING answered. Tap the one to use:')}</li>` : ''}${found.map((f) => `<li><button class="btn" type="button" data-ip="${esc(f.ip)}"><span>${esc(f.name)}${f.ip === current ? ` · ${t('connected')}` : ''}</span><span class="num">${esc(f.ip)}</span></button></li>`).join('')}`
+      : `<li class="hint">${t('No WING answered. Check the network cable or Wi-Fi, and that the console is on. You can also type the IP from the console’s Setup → Remote screen.')}</li>`;
   } catch (err) { toast(err.message); }
   btn.disabled = false;
-  btn.textContent = 'Find on network';
+  btn.textContent = t('Find on network');
 });
 $('found').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-ip]');
-  if (b) $('wingIp').value = b.dataset.ip;
+  // Tapping the current console again retries it (useful when it stopped answering).
+  if (b && (b.dataset.ip !== state.settings.wingIp || !state.status.online)) connectTo(b.dataset.ip);
 });
 
 // ---- live updates ---------------------------------------------------------
@@ -575,6 +843,7 @@ function renderAll() {
   invalidateMix();
   MIX_VIEWS[visibleView()]?.(); // hidden mix views are drawn when their tab is opened
   renderFixes();
+  renderRecording();
   renderSaved();
   renderChanges();
   renderSettings();
@@ -584,24 +853,24 @@ function connect() {
   const es = new EventSource('/api/events');
   es.addEventListener('open', () => { if (serverDown) { serverDown = false; if (state) renderStatus(); } });
   es.addEventListener('state', (e) => { serverDown = false; state = JSON.parse(e.data); renderAll(); });
-  es.addEventListener('status', (e) => { state.status = JSON.parse(e.data); renderStatus(); renderSettings(); renderFixes(); });
+  es.addEventListener('status', (e) => { state.status = JSON.parse(e.data); renderStatus(); renderSettings(); renderFixes(); renderRecording(); });
   es.addEventListener('note', (e) => {
     const { ch, note } = JSON.parse(e.data);
     state.notes[ch] = note;
     for (const i of document.querySelectorAll(`.cell-input[data-ch="${ch}"]`)) {
       if (i !== document.activeElement) i.value = note[i.dataset.key] ?? '';
     }
+    if (patchView === 'grid' && !$('noteDialog').open) renderPatch(); // notes show on the squares
   });
   es.addEventListener('live-strip', (e) => {
     const { key, field, value } = JSON.parse(e.data);
     ((state.liveStrips ??= {})[key] ??= {})[field] = value;
     invalidateMix();
     const aux = /^aux\/(\d+)$/.exec(key);
-    const row = aux && document.querySelector(`tr[data-row="aux${aux[1]}"]`);
-    if (row && (field === 'mute' || field === 'fader')) {
+    if (aux && (field === 'mute' || field === 'fader')) {
       const base = state.snapshot.aux?.[aux[1] - 1] ?? {};
       const lv = state.liveStrips[key];
-      row.querySelector('[data-f="live"]').innerHTML = `<span class="flash">${liveHtml({ mute: lv.mute ?? base.mute, fader: lv.fader ?? base.fader })}</span>`;
+      for (const cell of document.querySelectorAll(`[data-row="aux${aux[1]}"] [data-f="live"]`)) cell.innerHTML = `<span class="flash">${liveHtml({ mute: lv.mute ?? base.mute, fader: lv.fader ?? base.fader })}</span>`;
     }
     scheduleMixRedraw();
   });
@@ -610,13 +879,12 @@ function connect() {
     (state.live[ch] ??= {})[field] = value;
     invalidateMix();
     scheduleMixRedraw();
-    const row = document.querySelector(`tr[data-row="${ch}"]`);
-    if (!row) return;
+    const cells = document.querySelectorAll(`[data-row="${ch}"] [data-f="live"]`);
+    if (!cells.length) return;
     if (field === 'mute' || field === 'fader') {
-      const cell = row.querySelector('[data-f="live"]');
       const lv = state.live[ch];
       const base = state.snapshot.channels[ch - 1];
-      cell.innerHTML = `<span class="flash">${liveHtml({ mute: lv.mute ?? base.mute, fader: lv.fader ?? base.fader })}</span>`;
+      for (const cell of cells) cell.innerHTML = `<span class="flash">${liveHtml({ mute: lv.mute ?? base.mute, fader: lv.fader ?? base.fader })}</span>`;
     } else if (!document.activeElement?.matches('.cell-input')) {
       renderPatch();
     }

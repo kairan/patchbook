@@ -97,7 +97,78 @@ function buildState() {
   });
   ['Band', 'Keys', 'Drums'].forEach((name, i) => p.set(`/mgrp/${i + 1}/name`, ['s', name]));
   p.set('/mgrp/3/mute', ['i', 1]);
+  // Recorders: the SD card takes the 32 S32 inputs, the USB stick the PA (Main 1 L/R).
+  for (let n = 1; n <= 32; n++) p.set(`/io/out/CRD/${n}/grp`, ['s', 'A']), p.set(`/io/out/CRD/${n}/in`, ['i', n]);
+  for (const n of [1, 2]) p.set(`/io/out/REC/${n}/grp`, ['s', 'MAIN']), p.set(`/io/out/REC/${n}/in`, ['i', n]);
   return p;
+}
+
+// The WING-LIVE card and USB stick recorder: answers their status and obeys Record/Pause/Stop/Marker.
+// Seeded from an offline image when it has recorder values; nothing is ever really recorded.
+function recorderSim(image) {
+  const raw = (a) => image?.params?.[a]?.a;
+  const str = (a, d) => (raw(a) ? String(raw(a)[0]) : d);
+  const nb = (a, d) => (raw(a) ? Number(raw(a).length >= 3 ? raw(a)[2] : raw(a)[0]) : d);
+  const C = '/cards/wlive';
+  const sim = {
+    type: str('/cards/$type', 'WLIVE'), sdlink: str(`${C}/sdlink`, 'IND'), autoin: str(`${C}/autoin`, 'OFF'),
+    auto_rec: str(`${C}/auto_rec`, 'KEEP'), auto_stop: str(`${C}/auto_stop`, 'KEEP'),
+    cards: [1, 2].map((n) => ({
+      state: 'STOP', start: null, acc: 0,
+      sd: str(`${C}/${n}/$stat/sdstate`, n === 1 ? 'READY' : 'NONE'),
+      size: nb(`${C}/${n}/$stat/sdsize`, n === 1 ? 64 : 0),
+      free: nb(`${C}/${n}/$stat/sdfree`, n === 1 ? 2.8 * 3600e3 : 0),
+      sessions: nb(`${C}/${n}/$stat/sessions`, n === 1 ? 2 : 0), markers: 0,
+      tracks: str(`${C}/${n}/cfg/rectracks`, '32'),
+    })),
+    stick: { state: 'STOP', start: null, acc: 0, file: '', path: str('/rec/path', '/RECORDINGS'), resolution: str('/rec/resolution', '24'), channels: str('/rec/channels', '2'), files: 0 },
+  };
+  const elapsed = (r) => r.acc + (r.state === 'REC' && r.start ? Date.now() - r.start : 0);
+  const press = (r, cmd, paused) => {
+    if (cmd === 'REC' && r.state !== 'REC') {
+      if (r.state === 'STOP') { r.acc = 0; r.onNew?.(); }
+      r.state = 'REC'; r.start = Date.now();
+    } else if (cmd === paused && r.state === 'REC') { r.acc = elapsed(r); r.start = null; r.state = paused; }
+    else if (cmd === 'STOP' && r.state !== 'STOP') { r.free = Math.max(0, (r.free ?? 0) - elapsed(r)); r.acc = 0; r.start = null; r.state = 'STOP'; }
+  };
+  sim.cards.forEach((c) => (c.onNew = () => { c.sessions++; c.markers = 0; }));
+  sim.stick.onNew = () => { sim.stick.files++; sim.stick.file = `${sim.stick.path}/REC${String(sim.stick.files).padStart(3, '0')}.WAV`; };
+
+  // Returns [type, value] for a query, or null if the address isn't a recorder one.
+  sim.get = (a) => {
+    if (a === '/cards/$type') return ['s', sim.type];
+    let m = /^\/cards\/wlive\/(sdlink|autoin|auto_rec|auto_stop)$/.exec(a);
+    if (m) return ['s', sim[m[1]]];
+    m = /^\/cards\/wlive\/([12])\/(\$stat\/\w+|cfg\/rectracks)$/.exec(a);
+    if (m) {
+      const c = sim.cards[m[1] - 1];
+      return {
+        '$stat/state': ['s', c.state], '$stat/sdstate': ['s', c.sd], '$stat/sdsize': ['i', c.size],
+        '$stat/etime': ['f', elapsed(c)], '$stat/sdfree': ['f', Math.max(0, c.free - elapsed(c))],
+        '$stat/sessions': ['i', c.sessions], '$stat/markers': ['i', c.markers], '$stat/errormessage': ['s', ''],
+        'cfg/rectracks': ['s', c.tracks],
+      }[m[2]] ?? null;
+    }
+    const k = sim.stick;
+    return { '/rec/$actstate': ['s', k.state], '/rec/$actfile': ['s', k.file], '/rec/path': ['s', k.path], '/rec/resolution': ['s', k.resolution],
+      '/rec/channels': ['s', k.channels], '/rec/$time': ['f', elapsed(k) / 1000] }[a] ?? null;
+  };
+  // Handles a write; returns true if it was a recorder command.
+  sim.set = (a, value) => {
+    const m = /^\/cards\/wlive\/([12])\/\$ctl\/(control|setmarker)$/.exec(a);
+    if (m) {
+      const cards = sim.sdlink === 'PAR' ? sim.cards : [sim.cards[m[1] - 1]];
+      for (const c of cards) {
+        if (c.sd !== 'READY' && c.state === 'STOP') continue; // a session already open carries on
+        if (m[2] === 'setmarker') { if (c.state === 'REC') c.markers++; }
+        else if (['REC', 'PPAUSE', 'STOP'].includes(String(value))) press(c, String(value), 'PPAUSE');
+      }
+      return true;
+    }
+    if (a === '/rec/$action') { if (['REC', 'PAUSE', 'STOP'].includes(String(value))) press(sim.stick, String(value), 'PAUSE'); return true; }
+    return /^\/(cards|rec)\//.test(a);
+  };
+  return sim;
 }
 
 // Anything Patchbook asks for that the demo didn't set gets the console's default.
@@ -145,6 +216,7 @@ export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING', imag
   const params = image ? new Map(Object.entries(image.params).map(([k, v]) => [k, ['raw', v]])) : buildState();
   if (image) name = `${image.console?.name ?? 'WING'} (offline copy)`;
   const clamps = new Map(); // address -> max value, to mimic a console that won't take some values
+  const recorder = recorderSim(image);
   const c = image?.console;
   const ident = `WING,${host === '0.0.0.0' ? '127.0.0.1' : host},${name},${c?.model ?? 'ngc-full'},${c?.serial ?? 'DEMO0001'},${c?.firmware ?? '3.1.0'}`;
   let subscriber = null; // { port, address, until }
@@ -156,6 +228,12 @@ export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING', imag
     // Real firmware 3.x replies to "/?" with address "/*".
     if (msg.address === '/?') return osc.send(encode('/*',[{ type: 's', value: ident }]), rinfo.port, rinfo.address);
     if (msg.address === '/*S') { subscriber = { ...rinfo, until: Date.now() + 10000 }; return; }
+    if (/^\/(cards|rec)\//.test(msg.address)) {
+      if (msg.args.length) return void recorder.set(msg.address, msg.args[0]);
+      const r = recorder.get(msg.address);
+      if (r) osc.send(reply(msg.address, r), rinfo.port, rinfo.address);
+      return;
+    }
     // The demo has no "link to source": the desk shows the channel's own name and colour.
     const shown = /\/\$(name|col)$/.test(msg.address) ? params.get(msg.address.replace('/$', '/')) : null;
     const v = params.get(msg.address) ?? shown ?? fallback(msg.address);
@@ -205,7 +283,7 @@ export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING', imag
     new Promise((r) => osc.bind(2223, host, r)),
     new Promise((r) => disc.bind(2222, host, r)),
   ]);
-  return { params, clamps, close: () => { clearInterval(timer); osc.close(); disc.close(); } };
+  return { params, clamps, recorder, close: () => { clearInterval(timer); osc.close(); disc.close(); } };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

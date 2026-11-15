@@ -44,6 +44,18 @@ export const WING_COLORS = [
   { name: 'Mauve', hex: '#9b6bd6' },
 ];
 
+/** A recorder state in words (translate with t()). */
+export function stateText(s) {
+  return { REC: 'recording', STOP: 'stopped', PPAUSE: 'paused', PAUSE: 'paused', PLAY: 'playing back', ERROR: 'in error' }[s] ?? String(s ?? 'unknown');
+}
+
+/** Recording time: "45 min", "2 h 05 min". */
+export function fmtDuration(ms) {
+  if (ms == null) return '—';
+  const m = Math.round(ms / 60000);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` : `${m} min`;
+}
+
 export function faderText(db) {
   if (db == null || Number.isNaN(db)) return '—';
   if (db <= -144) return '−∞';
