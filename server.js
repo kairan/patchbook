@@ -7,9 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { WingClient, discover } from './lib/wing.js';
-import { readConsole, diffSnapshots, CHANNELS } from './lib/patch.js';
+import { readConsole, diffSnapshots, CHANNELS, AUX_INPUTS } from './lib/patch.js';
 import { Store } from './lib/store.js';
-import { sourceLabel } from './public/labels.js';
+import { checkConsole, applyChanges, undoChanges } from './lib/fixes.js';
+import { fxLabel } from './public/labels.js';
+import { mixModel, withLive } from './public/mix.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEMO = process.argv.includes('--demo');
@@ -27,8 +29,9 @@ if (DEMO) {
 }
 
 // ---- live state -------------------------------------------------------------
-const status = { online: false, console: null, checkedAt: null, syncing: false };
+const status = { online: false, console: null, checkedAt: null, syncing: false, writing: false };
 const live = {}; // { [ch]: { mute, fader, name, color } } — changes since last sync
+const liveStrips = {}; // { 'bus/3': { mute, fader, name, color }, 'dca/1': …, 'mgrp/2': { mute } }
 const clients = new Set();
 
 function broadcast(event, data) {
@@ -37,12 +40,18 @@ function broadcast(event, data) {
 }
 
 wing.on('event', (address, value) => {
-  const m = /^\/ch\/(\d+)\/(mute|fdr|name|col)$/.exec(address);
+  const m = /^\/(ch|aux|bus|main|mtx|dca|mgrp)\/(\d+)\/(mute|fdr|name|col)$/.exec(address);
   if (!m) return;
-  const ch = Number(m[1]);
-  const field = { fdr: 'fader', col: 'color' }[m[2]] ?? m[2];
-  (live[ch] ??= {})[field] = value;
-  broadcast('live', { ch, field, value });
+  const n = Number(m[2]);
+  const field = { fdr: 'fader', col: 'color' }[m[3]] ?? m[3];
+  if (m[1] === 'ch') {
+    (live[n] ??= {})[field] = value;
+    broadcast('live', { ch: n, field, value });
+  } else {
+    const key = `${m[1]}/${n}`;
+    (liveStrips[key] ??= {})[field] = value;
+    broadcast('live-strip', { key, field, value });
+  }
 });
 wing.on('error', (err) => console.error('WING socket error:', err.message));
 
@@ -76,6 +85,7 @@ async function sync() {
       store.data.history.length = Math.min(store.data.history.length, 200);
     }
     for (const k of Object.keys(live)) delete live[k];
+    for (const k of Object.keys(liveStrips)) delete liveStrips[k];
     store.save();
     broadcast('state', publicState());
     return { changes };
@@ -87,7 +97,14 @@ async function sync() {
 
 function publicState() {
   const { saved, ...rest } = store.data;
-  return { ...rest, saved: saved.map(savedSummary), status, live, demo: DEMO };
+  const { fixLog, ...shown } = rest;
+  return { ...shown, saved: saved.map(savedSummary), status, live, liveStrips, lastFix: lastFix(), demo: DEMO };
+}
+
+// The last confirmed fix, for the Undo button.
+function lastFix() {
+  const f = store.data.fixLog?.[0];
+  return f ? { id: f.id, at: f.at, undone: !!f.undone, count: f.changes.length } : null;
 }
 
 function savedSummary(p) {
@@ -99,14 +116,15 @@ function csv(snap = store.data.snapshot, notes = store.data.notes) {
   if (!snap) return 'No sync yet\n';
   const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = [['Ch', 'Name', 'Input', 'Input name', '48V', 'Gain dB', 'Mic / DI', 'Stand / location', 'Notes']];
-  for (const c of snap.channels) {
-    const s = snap.sources[`${c.src.grp}/${c.src.in}`];
-    const n = notes[c.ch] ?? {};
-    rows.push([c.ch, c.name, sourceLabel(c.src.grp, c.src.in, snap.stageboxPort), s?.name, s?.phantom ? 'ON' : '',
-      s?.gain != null ? s.gain.toFixed(1) : '', n.mic, n.stand, n.notes]);
+  for (const r of mixModel(snap).inputs) {
+    const n = notes[noteKey(r)] ?? {};
+    rows.push([r.kind === 'ch' ? r.n : r.label, r.display, r.srcLabel, r.srcName, r.phantom ? 'ON' : '',
+      r.gain != null ? r.gain.toFixed(1) : '', n.mic, n.stand, n.notes]);
   }
   return rows.map((r) => r.map(esc).join(',')).join('\n') + '\n';
 }
+
+const noteKey = (r) => (r.kind === 'aux' ? `aux${r.n}` : r.n);
 
 // ---- plain-text overview (for people or AI assistants reading the mixer) ----
 function overviewMarkdown() {
@@ -117,27 +135,68 @@ function overviewMarkdown() {
     ? `Console: **${status.console.name}** (${status.console.model}, firmware ${status.console.firmware}) at ${s.wingIp}. Online.`
     : `Console: **not reachable**${s.wingIp ? ` at ${s.wingIp}` : ' (no IP set)'}. Data below is from the last sync.`);
   if (!snap) return out.concat('', 'No sync yet.').join('\n') + '\n';
-  out.push(`Last sync: ${snap.at}. S32 stage box on AES50 ${snap.stageboxPort}. Live mute/fader values are current.`, '');
+  out.push(`Last sync: ${snap.at}. S32 stage box on AES50 ${snap.stageboxPort}. Live mute/fader values are current.`);
+  if (!snap.buses) out.push('', '> This sync predates bus/main/matrix/DCA/FX reading. Sync again for the full picture.');
 
-  const rows = snap.channels.map((c) => {
-    const lv = live[c.ch] ?? {};
-    const src = snap.sources[`${c.src.grp}/${c.src.in}`];
-    return { ...c, name: lv.name ?? c.name, mute: lv.mute ?? c.mute, fader: lv.fader ?? c.fader, src, label: sourceLabel(c.src.grp, c.src.in, snap.stageboxPort), note: store.data.notes[c.ch] ?? {} };
-  });
-  const used = rows.filter((r) => r.label !== 'Not patched' || r.name);
+  const mix = mixModel(withLive(snap, live, liveStrips));
   const cell = (v) => String(v ?? '').replace(/\|/g, '/');
-  const fdr = (db) => db == null ? '' : db <= -144 ? '-inf' : db.toFixed(1);
-  out.push('## Channels', '', '| Ch | Name | Input | 48V | Gain dB | Mute | Fader dB | Mic / DI | Where | Notes |', '|---|---|---|---|---|---|---|---|---|---|');
-  for (const r of used) {
-    out.push(`| ${r.ch} | ${cell(r.name)} | ${cell(r.label)} | ${r.src?.phantom ? 'ON' : ''} | ${r.src?.gain != null ? r.src.gain.toFixed(1) : ''} | ${r.mute ? 'MUTED' : ''} | ${fdr(r.fader)} | ${cell(r.note.mic)} | ${cell(r.note.stand)} | ${cell(r.note.notes)} |`);
+  const fdr = (db) => (db == null ? '' : db <= -144 ? '-inf' : db.toFixed(1));
+  const nm = (r) => `${r.label}${r.name ? ` ${r.name}` : ''}`;
+  const mute = (r) => (r.mute ? ' MUTED' : '');
+
+  out.push('', '## Channels and aux inputs', '', '| Ch | Name | Input | 48V | Gain dB | Mute | Fader dB | Mic / DI | Where | Notes |', '|---|---|---|---|---|---|---|---|---|---|');
+  for (const r of mix.inputs.filter((x) => x.patched || x.name)) {
+    const note = store.data.notes[noteKey(r)] ?? {};
+    const name = r.inherited ? `${r.display} (input name)` : r.display;
+    out.push(`| ${r.kind === 'ch' ? r.n : r.label} | ${cell(name)} | ${cell(r.srcLabel)}${r.stereo ? ' (stereo)' : ''} | ${r.phantom ? 'ON' : ''} | ${r.gain != null ? r.gain.toFixed(1) : ''} | ${r.mute ? 'MUTED' : ''} | ${fdr(r.fader)} | ${cell(note.mic)} | ${cell(note.stand)} | ${cell(note.notes)} |`);
   }
 
-  const fed = new Set(snap.channels.flatMap((c) => [c.src, c.alt]).filter((x) => x.grp === snap.stageboxPort).map((x) => x.in));
-  const idle = [];
-  for (let n = 1; n <= 32; n++) if (!fed.has(n)) idle.push(`${n}${snap.sources[`${snap.stageboxPort}/${n}`]?.name ? ` (${snap.sources[`${snap.stageboxPort}/${n}`].name})` : ''}`);
-  const hot48 = Object.values(snap.sources).filter((x) => x.phantom && x.grp === snap.stageboxPort && !fed.has(x.in));
-  out.push('', '## Stage box', '', `S32 inputs not feeding any channel: ${idle.length ? idle.join(', ') : 'none'}.`);
-  if (hot48.length) out.push(`48V is ON for unused S32 inputs: ${hot48.map((x) => x.in).join(', ')}.`);
+  const sb = mix.stagebox;
+  const idle = sb.inputs.filter((j) => !j.feeds.length);
+  out.push('', '## Stage box', '', `S32 inputs not feeding any channel: ${idle.length ? idle.map((j) => `${j.n}${j.name ? ` (${j.name})` : ''}`).join(', ') : 'none'}.`);
+  const hot48 = idle.filter((j) => j.phantom);
+  if (hot48.length) out.push(`48V is ON for unused S32 inputs: ${hot48.map((j) => j.n).join(', ')}.`);
+  const sbOuts = sb.outputs.filter((o) => o.src.grp !== 'OFF');
+  if (sbOuts.length) out.push(`S32 outputs: ${sbOuts.map((o) => `${o.n} ← ${o.srcLabel}${o.name ? ` (${o.name})` : ''}`).join('; ')}.`);
+  const other = mix.otherOutputs.filter((o) => o.src.grp !== 'OFF');
+  if (other.length) out.push(`Other outputs: ${other.map((o) => `${o.label} ← ${o.srcLabel}${o.name ? ` (${o.name})` : ''}`).join('; ')}.`);
+
+  const proc = (x) => [x.mono === 1 ? 'mono' : x.mono === 0 ? 'stereo' : '', x.eq ? 'EQ on' : '', x.dyn ? `dynamics ${x.dyn}` : '',
+    x.inserts?.pre ? `pre insert ${x.inserts.pre}` : '', x.inserts?.post ? `post insert ${x.inserts.post}` : '', x.inserts?.emptyOn ? 'insert ON with no effect' : '',
+    x.delay != null ? `delay ${x.delay} ms` : ''].filter(Boolean).join(', ');
+  const outsTxt = (x) => (x.outs.length ? `out on ${x.outs.map((o) => o.label).join(', ')}` : 'not routed to an output');
+  const feedTxt = (f) => `${nm(f)} ${fdr(f.lvl)}${f.mode ? ` ${f.mode.toLowerCase()}` : ''}${mute(f)}`;
+
+  if (mix.buses.length) {
+    out.push('', '## Buses', '');
+    for (const b of mix.buses.filter((x) => x.name || x.feeds.length || x.outs.length)) {
+      out.push(`- **${nm(b)}**: fader ${fdr(b.fader)}${mute(b)}; ${[proc(b), outsTxt(b)].filter(Boolean).join('; ')}${b.returns.length ? `; returns on ${b.returns.map(nm).join(', ')}` : ''}.`);
+      out.push(`  - Mix: ${b.feeds.length ? b.feeds.map(feedTxt).join(', ') : 'nothing sent'}.`);
+    }
+  }
+  if (mix.mains.length) {
+    out.push('', '## Mains', '');
+    for (const m of mix.mains) {
+      out.push(`- **${nm(m)}**: fader ${fdr(m.fader)}${mute(m)}; ${[proc(m), outsTxt(m)].filter(Boolean).join('; ')}.`);
+      out.push(`  - Fed by: ${m.feeds.length ? m.feeds.map(feedTxt).join(', ') : 'nothing'}.`);
+    }
+  }
+  const usedMtx = mix.matrices.filter((x) => x.used);
+  if (mix.matrices.length) {
+    out.push('', '## Matrices', '', usedMtx.length ? '' : 'None in use.');
+    for (const x of usedMtx) out.push(`- **${nm(x)}**: fader ${fdr(x.fader)}${mute(x)}; ${outsTxt(x)}; fed by ${x.feeds.length ? x.feeds.map(feedTxt).join(', ') : 'nothing'}${x.direct ? `; direct input ${x.direct}` : ''}.`);
+  }
+  if (mix.dcas.length) {
+    out.push('', '## DCAs', '');
+    for (const d of mix.dcas.filter((x) => x.name || x.members.length)) out.push(`- **${nm(d)}**: fader ${fdr(d.fader)}${mute(d)}; ${d.members.length ? d.members.map(nm).join(', ') : 'no members'}.`);
+    out.push('', '## Mute groups', '');
+    for (const g of mix.muteGroups.filter((x) => x.members.length || x.mute)) out.push(`- **${g.label}${g.name ? ` ${g.name}` : ''}**: ${g.mute ? 'ACTIVE (members muted)' : 'off'}; ${g.members.length ? g.members.map(nm).join(', ') : 'no members'}.`);
+  }
+  if (mix.fx.length) {
+    out.push('', '## Effects', '');
+    for (const f of mix.fx.filter((x) => x.loaded)) out.push(`- **FX ${f.n}** ${fxLabel(f.model)} (mix ${f.mix ?? '?'}%): ${f.users.length ? f.users.map((u) => `${nm(u)} ${u.where}`).join(', ') : 'loaded but not used'}.`);
+    if (mix.emptyInserts.length) out.push(`- Insert switched on with no effect chosen: ${mix.emptyInserts.map(nm).join(', ')}.`);
+  }
 
   const recent = store.data.history.slice(0, 3);
   if (recent.length) {
@@ -170,8 +229,17 @@ async function readBody(req) {
 const str = (v, max) => String(v ?? '').slice(0, max);
 const IPV4 = /^(\d{1,3}\.){3}\d{1,3}$/;
 
+// Requests that change something must come from Patchbook's own page. Browsers always send Origin
+// on cross-site POSTs, so a page on another site can't make the booth computer change anything.
+function sameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // not a browser (curl, scripts on the LAN): same trust as the LAN itself
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+
 async function api(req, res, url) {
   const route = `${req.method} ${url.pathname}`;
+  if (req.method !== 'GET' && !sameOrigin(req)) return json(res, 403, { error: 'Requests must come from the Patchbook page.' });
 
   if (route === 'GET /api/state') return json(res, 200, publicState());
 
@@ -212,10 +280,12 @@ async function api(req, res, url) {
     return json(res, 200, { found: await discover({ extraHosts: DEMO ? ['127.0.0.1'] : [] }) });
   }
 
-  const noteMatch = /^\/api\/notes\/(\d+)$/.exec(url.pathname);
+  // Notes are keyed by channel number ("12") or aux input ("aux3").
+  const noteMatch = /^\/api\/notes\/(aux)?(\d+)$/.exec(url.pathname);
   if (req.method === 'PUT' && noteMatch) {
-    const ch = Number(noteMatch[1]);
-    if (ch < 1 || ch > CHANNELS) return json(res, 404, { error: 'No such channel' });
+    const num = Number(noteMatch[2]);
+    if (num < 1 || num > (noteMatch[1] ? AUX_INPUTS : CHANNELS)) return json(res, 404, { error: 'No such channel' });
+    const ch = noteMatch[1] ? `aux${num}` : num;
     const body = await readBody(req);
     const note = { mic: str(body.mic, 80), stand: str(body.stand, 80), notes: str(body.notes, 500) };
     if (!note.mic && !note.stand && !note.notes) delete store.data.notes[ch];
@@ -266,6 +336,80 @@ async function api(req, res, url) {
     }
   }
 
+  // ---- Fixes: the only routes that write to the console ----
+  if (route === 'GET /api/fixes') {
+    if (!status.online) return json(res, 503, { error: 'The WING is not reachable, so the fixes can’t be checked.' });
+    try { await sync(); } catch { /* a sync already running is fine; use the latest snapshot */ }
+    if (!store.data.snapshot?.buses) return json(res, 409, { error: 'Sync from the WING first.' });
+    const result = await checkConsole(wing, store.data.snapshot);
+    return json(res, 200, { ...result, lastFix: lastFix() });
+  }
+
+  if (route === 'POST /api/fixes/apply' || route === 'POST /api/fixes/undo') {
+    // JSON only: a cross-site form or text/plain request can't be sent without a CORS preflight.
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'Send JSON.' });
+    const body = await readBody(req);
+    if (body.confirm !== true) return json(res, 400, { error: 'Confirm the change first.' });
+    if (!status.online) return json(res, 503, { error: 'The WING is not reachable.' });
+    if (status.writing) return json(res, 409, { error: 'Another fix is being applied right now.' });
+    status.writing = true;
+    broadcast('status', status);
+    try {
+      if (route === 'POST /api/fixes/undo') {
+        const entry = store.data.fixLog?.[0];
+        if (!entry || entry.undone) return json(res, 400, { error: 'There is no fix to undo.' });
+        const { restored, skipped, failed } = await undoChanges(wing, entry.changes);
+        const at = new Date().toISOString();
+        // Keep whatever couldn't be put back, so Undo stays available to retry it.
+        entry.changes = failed;
+        if (!failed.length) entry.undone = at;
+        if (restored.length || skipped.length) {
+          store.data.history.unshift({ at, changes: [
+            ...restored.map((c) => ({ kind: 'fix', text: `Undo: ${c.label} back to ${c.fromText}` })),
+            ...skipped.map((c) => ({ kind: 'fix', text: `Undo skipped (changed again since): ${c.label}` })),
+          ] });
+        }
+        store.save();
+        await sync().catch(() => {});
+        if (failed.length) {
+          return json(res, 502, { error: `The console didn’t answer for ${failed.length} setting(s), so they were not put back: ${failed.map((c) => c.label).join('; ')}. Undo is still available to try again.` });
+        }
+        return json(res, 200, { restored: restored.length, skipped: skipped.map((c) => c.label) });
+      }
+
+      // Only changes that a fresh check of the console still proposes, with the same before/after
+      // values the user saw, may be written. Nothing else can be sent through this route.
+      const wanted = Array.isArray(body.changes) ? body.changes : [];
+      if (!wanted.length) return json(res, 400, { error: 'Choose at least one fix.' });
+      // Re-read the whole console first, so names, routing and the empty test channel are current.
+      try { await sync(); } catch (err) { return json(res, 409, { error: `Couldn’t re-read the console before writing: ${err.message}` }); }
+      const fresh = await checkConsole(wing, store.data.snapshot);
+      const allowed = new Map(fresh.findings.flatMap((f) => f.changes).map((c) => [c.address, c]));
+      const same = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-6 : String(a) === String(b));
+      const plan = [];
+      for (const w of wanted) {
+        const c = allowed.get(w?.address);
+        if (!c) return json(res, 400, { error: `${w?.address ?? 'That'} is not one of the proposed fixes, so Patchbook won’t write it.` });
+        if (!same(c.to, w.to) || !same(c.from, w.from)) {
+          return json(res, 409, { error: 'The console changed since you checked. Press “Check console” and review the fixes again.' });
+        }
+        plan.push(c);
+      }
+      const result = await applyChanges(wing, store.data.snapshot, plan);
+      if (!result.ok) return json(res, 409, { error: result.error });
+      const at = new Date().toISOString();
+      (store.data.fixLog ??= []).unshift({ id: randomUUID().slice(0, 8), at, changes: result.applied });
+      store.data.fixLog.length = Math.min(store.data.fixLog.length, 20);
+      store.data.history.unshift({ at, changes: result.applied.map((c) => ({ kind: 'fix', text: `Fixed: ${c.label}: ${c.fromText} → ${c.toText}` })) });
+      store.save();
+      await sync().catch(() => {});
+      return json(res, 200, { applied: result.applied.length });
+    } finally {
+      status.writing = false;
+      broadcast('status', status);
+    }
+  }
+
   if (route === 'GET /api/overview.md') {
     let note = '';
     if (url.searchParams.has('sync') && status.online) {
@@ -292,7 +436,8 @@ const server = http.createServer(async (req, res) => {
     const file = path.join(ROOT, 'public', rel);
     if (!file.startsWith(path.join(ROOT, 'public') + path.sep)) return json(res, 403, { error: 'Forbidden' });
     const body = await fs.promises.readFile(file);
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' });
+    // no-cache: the browser checks for a new version each load, so UI fixes show up after a plain reload.
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
     res.end(body);
   } catch (err) {
     if (err.code === 'ENOENT') return json(res, 404, { error: 'Not found' });

@@ -13,7 +13,18 @@ export function sourceKey(grp, n) {
 export function sourceLabel(grp, n, stageboxPort) {
   if (!grp || grp === 'OFF') return 'Not patched';
   if (grp === stageboxPort) return `S32 ${n}`;
+  const pair = outputStrip(grp, n); // e.g. an aux input fed from a bus (a reverb return)
+  if (pair) return `${stripLabel(pair.kind, pair.n)} ${pair.side}`;
   return `${GROUP_LABELS[grp] ?? grp} ${n}`;
+}
+
+/**
+ * The name WING shows for a channel: its own name, or, when that is blank,
+ * the name of the input patched to it. `inherited` is true in the second case.
+ */
+export function channelLabel(chName, srcName) {
+  if (chName) return { text: chName, inherited: false };
+  return { text: srcName || '', inherited: Boolean(srcName) };
 }
 
 // WING colour indexes 1..12 (approximate on-screen tones).
@@ -37,4 +48,58 @@ export function faderText(db) {
   if (db == null || Number.isNaN(db)) return '—';
   if (db <= -144) return '−∞';
   return `${db > 0 ? '+' : ''}${db.toFixed(1)}`;
+}
+
+// ---- strips, outputs, tags ---------------------------------------------------
+
+const STRIP_NAMES = { ch: 'Ch', aux: 'Aux', bus: 'Bus', main: 'Main', mtx: 'Matrix', dca: 'DCA' };
+export function stripLabel(kind, n) {
+  return `${STRIP_NAMES[kind] ?? kind} ${n}`;
+}
+
+// In output routing, buses/mains/matrices count in L/R pairs: Bus 1 = 1 (L) and 2 (R), Bus 2 = 3 and 4…
+const PAIRED = { BUS: 'bus', MAIN: 'main', MTX: 'mtx' };
+export function outputStrip(grp, n) {
+  const kind = PAIRED[grp];
+  return kind && n ? { kind, n: Math.ceil(n / 2), side: n % 2 ? 'L' : 'R' } : null;
+}
+
+export function outputSourceLabel(grp, n, stageboxPort) {
+  if (!grp || grp === 'OFF') return 'Off';
+  const s = outputStrip(grp, n);
+  if (s) return `${stripLabel(s.kind, s.n)} ${s.side}`;
+  if (grp === 'MON') return `Monitor ${n % 2 ? 'L' : 'R'}`;
+  return sourceLabel(grp, n, stageboxPort);
+}
+
+const OUT_GROUPS = { LCL: 'Local out', AUX: 'Aux out', A: 'AES50 A out', B: 'AES50 B out', C: 'AES50 C out', USB: 'USB out' };
+export function outputLabel(grp, n, stageboxPort) {
+  return grp === stageboxPort ? `S32 out ${n}` : `${OUT_GROUPS[grp] ?? grp} ${n}`;
+}
+
+/** "#D1,#M2" → { dca: [1], mgrp: [2] } */
+export function parseTags(tags) {
+  const out = { dca: [], mgrp: [] };
+  for (const m of String(tags ?? '').matchAll(/#([DM])(\d+)/g)) out[m[1] === 'D' ? 'dca' : 'mgrp'].push(Number(m[2]));
+  return out;
+}
+
+/** Input numbers a strip really uses: a stereo source (mode ST) also takes the next input. */
+export function inputsUsed(src, sources) {
+  if (!src || src.grp === 'OFF' || !src.in) return [];
+  if (sources?.[sourceKey(src.grp, src.in)]?.mode !== 'ST') return [src.in];
+  // Stereo sources pair odd with even: 9/10, 13/14…
+  return src.in % 2 ? [src.in, src.in + 1] : [src.in - 1, src.in];
+}
+
+/** "S32 9/10" for a stereo source, "S32 9" otherwise. */
+export function inputLabel(src, sources, stageboxPort) {
+  const used = inputsUsed(src, sources);
+  if (used.length < 2) return sourceLabel(src?.grp, src?.in, stageboxPort);
+  return `${sourceLabel(src.grp, used[0], stageboxPort)}/${used[1]}`;
+}
+
+const FX_MODELS = { NONE: 'Empty', PLATE: 'Plate reverb', HALL: 'Hall reverb', ROOM: 'Room reverb', CHAMBER: 'Chamber reverb' };
+export function fxLabel(model) {
+  return FX_MODELS[model] ?? model ?? '—';
 }

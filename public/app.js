@@ -1,4 +1,5 @@
-import { sourceLabel, sourceKey, WING_COLORS, faderText, GROUP_LABELS } from './labels.js';
+import { WING_COLORS, faderText, GROUP_LABELS, fxLabel } from './labels.js';
+import { mixModel, withLive } from './mix.js';
 
 let state = null;
 const $ = (id) => document.getElementById(id);
@@ -28,7 +29,13 @@ function showView(view) {
   for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== `view-${view}`;
   try { localStorage.setItem('patchbook.view', view); } catch {}
 }
-for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => showView(b.dataset.view));
+for (const b of document.querySelectorAll('.tabs button')) {
+  b.addEventListener('click', () => {
+    showView(b.dataset.view);
+    if (state) MIX_VIEWS[b.dataset.view]?.(); // pick up live changes made while the tab was hidden
+    if (b.dataset.view === 'fixes' && state?.status?.online && !fixState.checkedAt) checkFixes();
+  });
+}
 try { showView(localStorage.getItem('patchbook.view') || 'patch'); } catch { showView('patch'); }
 
 // ---- header ---------------------------------------------------------------
@@ -54,39 +61,28 @@ $('syncBtn').addEventListener('click', async () => {
 });
 
 // ---- patch sheet ----------------------------------------------------------
-function rowsFor(snap, notes, live = {}) {
-  return snap.channels.map((c) => {
-    const lv = live[c.ch] ?? {};
-    const src = snap.sources[sourceKey(c.src.grp, c.src.in)];
-    return {
-      ...c,
-      name: lv.name ?? c.name,
-      color: lv.color ?? c.color,
-      mute: lv.mute ?? c.mute,
-      fader: lv.fader ?? c.fader,
-      srcLabel: sourceLabel(c.src.grp, c.src.in, snap.stageboxPort),
-      srcName: src?.name ?? '',
-      phantom: src?.phantom,
-      gain: src?.gain,
-      patched: c.src.grp !== 'OFF',
-      note: notes[c.ch] ?? {},
-    };
+function rowsFor(snap, notes, live = {}, liveStrips = {}) {
+  return mixModel(withLive(snap, live, liveStrips)).inputs.map((r) => {
+    const key = r.kind === 'aux' ? `aux${r.n}` : String(r.n);
+    return { ...r, key, chLabel: r.kind === 'aux' ? `A${r.n}` : String(r.n), label: r.display, note: notes[key] ?? {} };
   });
 }
 
 function sheetHtml(rows, { editable, title }) {
   const field = (r, key, label, ph) => editable
-    ? `<td class="edit ${key === 'notes' ? 'notes-col' : ''}" data-label="${label}"><input class="cell-input" data-ch="${r.ch}" data-key="${key}" value="${esc(r.note[key])}" placeholder="${ph}" aria-label="Ch ${r.ch} ${label}"></td>`
+    ? `<td class="edit ${key === 'notes' ? 'notes-col' : ''}" data-label="${label}"><input class="cell-input" data-ch="${r.key}" data-key="${key}" value="${esc(r.note[key])}" placeholder="${ph}" aria-label="${r.kind === 'aux' ? 'Aux' : 'Ch'} ${r.n} ${label}"></td>`
     : `<td class="edit" data-label="${label}">${esc(r.note[key])}</td>`;
   return `
     <div class="print-title">${esc(title)}</div>
     <table class="sheet">
       <thead><tr><th>Ch</th><th>Name</th><th>Input</th><th>48V</th><th>Gain</th>${editable ? '<th class="live-col">Live</th>' : ''}<th>Mic / DI</th><th>Stand / where</th><th>Notes</th></tr></thead>
-      <tbody>${rows.map((r) => `
-        <tr class="${r.patched ? '' : 'off'}" ${editable ? `data-row="${r.ch}"` : ''}>
-          <td class="chnum num">${r.ch}</td>
-          <td><div class="scribble"><span class="swatch" style="background:${WING_COLORS[r.color]?.hex ?? ''}" title="${esc(WING_COLORS[r.color]?.name ?? '')}"></span><span>${esc(r.name) || '<span class="hint">—</span>'}</span></div></td>
-          <td class="src">${esc(r.srcLabel)}${r.srcName && r.srcName !== r.name ? `<small>${esc(r.srcName)}</small>` : ''}</td>
+      <tbody>${rows.map((r, i) => `${r.kind === 'aux' && rows[i - 1]?.kind !== 'aux' ? `<tr class="group-row"><td colspan="${editable ? 9 : 8}">Aux inputs</td></tr>` : ''}
+        <tr class="${r.patched ? '' : 'off'}" ${editable ? `data-row="${r.key}"` : ''}>
+          <td class="chnum num" title="${r.kind === 'aux' ? `Aux input ${r.n}` : `Channel ${r.n}`}">${r.chLabel}</td>
+          <td><div class="scribble"><span class="swatch" style="background:${WING_COLORS[r.color]?.hex ?? ''}" title="${esc(WING_COLORS[r.color]?.name ?? '')}"></span>${r.inherited
+            ? `<span class="inherited" title="This channel has no name of its own. Like the console, Patchbook shows the input's name.">${esc(r.label)}</span>`
+            : `<span>${esc(r.label) || '<span class="hint">—</span>'}</span>`}</div></td>
+          <td class="src">${esc(r.srcLabel)}${r.stereo ? ' <span class="pill st" title="Stereo source: uses both inputs">ST</span>' : ''}${r.srcName && r.srcName !== r.label ? `<small>${esc(r.srcName)}</small>` : ''}</td>
           <td>${r.phantom ? '<span class="pill p48">48V</span>' : ''}</td>
           <td class="num">${r.gain != null && r.patched ? r.gain.toFixed(1) : ''}</td>
           ${editable ? `<td class="live live-col num" data-f="live">${liveHtml(r)}</td>` : ''}
@@ -109,10 +105,12 @@ function renderPatch() {
   }
   const q = $('search').value.trim().toLowerCase();
   const showEmpty = $('showEmpty').checked;
-  const rows = rowsFor(state.snapshot, state.notes, state.live).filter((r) => {
+  const showAux = $('showAux').checked;
+  const rows = rowsFor(state.snapshot, state.notes, state.live, state.liveStrips).filter((r) => {
+    if (r.kind === 'aux' && !showAux) return false;
     if (!showEmpty && !r.patched && !r.name && !r.note.mic && !r.note.notes) return false;
     if (!q) return true;
-    return [r.ch, r.name, r.srcLabel, r.srcName, r.note.mic, r.note.stand, r.note.notes].join(' ').toLowerCase().includes(q);
+    return [r.chLabel, r.label, r.name, r.srcLabel, r.srcName, r.note.mic, r.note.stand, r.note.notes].join(' ').toLowerCase().includes(q);
   });
   body.innerHTML = sheetHtml(rows, { editable: true, title: `Patch sheet — ${state.status.console?.name || 'WING'} — ${when(state.snapshot.at)}` });
 }
@@ -121,6 +119,7 @@ const liveHtml = (r) => r.mute ? '<span class="pill mute">MUTE</span>' : faderTe
 
 $('search').addEventListener('input', renderPatch);
 $('showEmpty').addEventListener('change', renderPatch);
+$('showAux').addEventListener('change', renderPatch);
 
 // Save notes on change (blur or Enter). Debounced per input while typing.
 const saveTimers = new Map();
@@ -143,35 +142,303 @@ async function saveNote(ch) {
   } catch (err) { toast(`Couldn't save Ch ${ch}: ${err.message}`); }
 }
 
+// ---- shared bits for the mix views ------------------------------------------
+const colorOf = (i) => WING_COLORS[i]?.hex ?? '';
+const who = (r) => `<b>${esc(r.label)}</b> ${esc(r.name)}`;
+const levelPct = (db) => (db == null || db <= -144 ? 0 : Math.max(2, Math.min(100, ((db + 60) / 70) * 100)));
+const levelText = (db) => (db == null ? '' : db <= -144 ? '−∞' : `${db > 0 ? '+' : ''}${db.toFixed(1)}`);
+const stateHtml = (x) => (x.mute ? '<span class="pill mute">MUTE</span>' : `<span class="num">${faderText(x.fader)}</span>`);
+
+// The mix is worked out once per change (new state or a live fader/mute move), not once per view.
+let mixCache = null;
+const invalidateMix = () => { mixCache = null; };
+function currentMix() {
+  if (!state.snapshot) return null;
+  return (mixCache ??= mixModel(withLive(state.snapshot, state.live, state.liveStrips)));
+}
+const visibleView = () => document.querySelector('.tabs button[aria-selected="true"]')?.dataset.view;
+
+function needsSync(el) {
+  if (!state.snapshot) {
+    el.innerHTML = `<div class="empty"><h2>Nothing read yet</h2><p>${state.status.online ? 'Press <b>Sync from WING</b> to read the console.' : 'Go to <b>Settings</b> and enter your WING’s IP address.'}</p></div>`;
+    return true;
+  }
+  if (!state.snapshot.buses) {
+    el.innerHTML = '<div class="empty"><h2>Sync again to see this</h2><p>The last sync was made before Patchbook read buses, mains, matrices, DCAs and effects. Press <b>Sync from WING</b>.</p></div>';
+    return true;
+  }
+  return false;
+}
+
+function procChips(x) {
+  const c = [];
+  if (x.mono === 1) c.push('<span class="chip">Mono</span>');
+  if (x.mono === 0) c.push('<span class="chip">Stereo</span>');
+  if (x.eq) c.push('<span class="chip">EQ</span>');
+  if (x.dyn) c.push(`<span class="chip">${esc(x.dyn === 'COMP' ? 'Compressor' : x.dyn)}</span>`);
+  if (x.inserts?.pre) c.push(`<span class="chip fx">${esc(x.inserts.pre)} pre</span>`);
+  if (x.inserts?.post) c.push(`<span class="chip fx">${esc(x.inserts.post)} post</span>`);
+  if (x.inserts?.emptyOn) c.push('<span class="chip warn" title="The insert is switched on but no effect is chosen, so it does nothing.">Insert on, no effect</span>');
+  if (x.delay != null) c.push(`<span class="chip">Delay ${esc(x.delay)} ms</span>`);
+  for (const o of x.outs ?? []) c.push(`<span class="chip out">→ ${esc(o.label)}${o.strip?.side && x.mono !== 1 ? ` (${o.strip.side})` : ''}</span>`);
+  for (const r of x.returns ?? []) c.push(`<span class="chip">Returns on ${esc(r.label)}</span>`);
+  return c.join('');
+}
+
+function feedList(feeds, { empty = 'Nothing sent here', showMode = true } = {}) {
+  if (!feeds.length) return `<p class="none">${empty}</p>`;
+  return `<ul class="feeds">${feeds.map((f) => `
+    <li class="${f.mute ? 'muted' : ''}">
+      <span class="who">${who(f)}${f.mute ? ' <span class="pill mute">MUTE</span>' : ''}</span>
+      <span class="meter" aria-hidden="true"><i style="width:${levelPct(f.lvl)}%"></i></span>
+      <span class="lvl num">${levelText(f.lvl)}</span>
+      ${showMode ? `<span class="mode">${esc(f.mode ?? '')}</span>` : ''}
+    </li>`).join('')}</ul>`;
+}
+
+function card(x, body, { dim = false } = {}) {
+  return `<article class="card ${dim ? 'dim' : ''}">
+    <header class="card-head">
+      <span class="swatch" style="background:${colorOf(x.color)}"></span>
+      <span class="card-n">${esc(x.label)}</span>
+      <h3>${esc(x.name) || '<span class="hint">no name</span>'}</h3>
+      <span class="card-state">${stateHtml(x)}</span>
+    </header>
+    ${body}
+  </article>`;
+}
+
+const notInUse = (list) => (list.length ? `<p class="hint idle">Not in use: ${list.map((x) => esc(x.label)).join(', ')}.</p>` : '');
+
 // ---- stage box ------------------------------------------------------------
 function renderStagebox() {
   const el = $('stagebox');
-  const snap = state.snapshot;
   const port = state.settings.stageboxPort;
-  $('sbHint').textContent = `S32 inputs as the WING sees them on ${GROUP_LABELS[port]}. Tiles show which channel each jack feeds.`;
-  if (!snap) { el.innerHTML = ''; el.hidden = true; return; }
-  el.hidden = false;
-  const feeds = {};
-  for (const c of snap.channels) {
-    for (const s of [c.src, c.alt]) {
-      if (s.grp === snap.stageboxPort) (feeds[s.in] ??= []).push(c);
-    }
-  }
-  let html = '';
-  for (let n = 1; n <= 32; n++) {
-    const s = snap.sources[`${snap.stageboxPort}/${n}`] ?? {};
-    const chs = feeds[n] ?? [];
-    const color = WING_COLORS[chs[0]?.color]?.hex;
-    html += `<div class="jack ${chs.length ? '' : 'unused'}">
-      <span class="n">${n}</span>
-      ${s.phantom ? '<span class="pill p48 phantom">48V</span>' : ''}
-      <span class="nm">${esc(s.name) || '<span class="hint">—</span>'}</span>
-      <span class="to">${chs.length ? chs.map((c) => `→ <b>Ch ${c.ch}</b> ${esc(c.name)}`).join('<br>') : 'Not used'}</span>
+  $('sbHint').textContent = `The S32 as the WING sees it on ${GROUP_LABELS[port]}: what each input jack feeds, and what each output jack carries.`;
+  const mix = currentMix();
+  if (!mix) { el.innerHTML = ''; $('stageboxOuts').innerHTML = ''; $('otherOuts').innerHTML = ''; return; }
+  el.innerHTML = mix.stagebox.inputs.map((j) => {
+    const first = j.feeds[0] && mix.inputs.find((s) => s.kind === j.feeds[0].kind && s.n === j.feeds[0].n);
+    const color = colorOf(first?.color);
+    return `<div class="jack ${j.feeds.length ? '' : 'unused'}">
+      <span class="n">${j.n}</span>
+      <span class="badges">${j.stereo ? '<span class="pill st">ST</span>' : ''}${j.phantom ? '<span class="pill p48">48V</span>' : ''}</span>
+      <span class="nm">${esc(j.name) || '<span class="hint">—</span>'}</span>
+      ${j.gain != null && j.feeds.length ? `<span class="gain num">${j.gain.toFixed(1)} dB</span>` : ''}
+      <span class="to">${j.feeds.length ? j.feeds.map((c) => `→ <b>${esc(c.label)}</b> ${esc(c.name)}${c.side ? ` <span class="hint">(${c.side})</span>` : ''}${c.alt ? ' <span class="hint">(alt)</span>' : ''}`).join('<br>') : 'Not used'}</span>
       ${color ? `<span class="bar" style="background:${color}"></span>` : ''}
     </div>`;
-  }
-  el.innerHTML = html;
+  }).join('');
+
+  const outs = mix.stagebox.outputs;
+  $('stageboxOuts').innerHTML = outs.length ? outs.map((o) => {
+    const strip = o.strip ? { bus: mix.buses, main: mix.mains, mtx: mix.matrices }[o.strip.kind]?.[o.strip.n - 1] : null;
+    return `<div class="jack ${o.src.grp === 'OFF' ? 'unused' : ''}">
+      <span class="n">Out ${o.n}</span>
+      <span class="nm">${o.src.grp === 'OFF' ? '<span class="hint">Off</span>' : esc(o.name) || '<span class="hint">no name</span>'}</span>
+      <span class="to">${o.src.grp === 'OFF' ? 'Nothing assigned' : `← <b>${esc(o.srcLabel)}</b>`}</span>
+      ${strip?.color ? `<span class="bar" style="background:${colorOf(strip.color)}"></span>` : ''}
+    </div>`;
+  }).join('') : '<p class="hint">Sync again to read the S32 outputs.</p>';
+
+  const other = mix.otherOutputs.filter((o) => o.src.grp !== 'OFF');
+  $('otherOuts').innerHTML = other.length ? `<h2 class="section-title">Other outputs in use</h2>
+    <ul class="plain">${other.map((o) => `<li><b>${esc(o.label)}</b> ← ${esc(o.srcLabel)}${o.name ? ` · ${esc(o.name)}` : ''}</li>`).join('')}</ul>` : '';
 }
+
+// ---- buses, mains, matrix, DCA, effects ------------------------------------
+function renderBuses() {
+  const el = $('buses');
+  if (needsSync(el)) return;
+  const mix = currentMix();
+  const used = mix.buses.filter((b) => b.name || b.feeds.length || b.outs.length);
+  el.innerHTML = `<div class="cards">${used.map((b) => card(b, `
+    <div class="chips">${procChips(b)}${b.mains.some((m) => m.on) ? `<span class="chip">To ${b.mains.map((m, i) => (m.on ? `Main ${i + 1}` : '')).filter(Boolean).join(', ')}</span>` : ''}</div>
+    ${feedList(b.feeds)}`)).join('')}</div>
+    ${notInUse(mix.buses.filter((b) => !used.includes(b)))}`;
+}
+
+function renderMains() {
+  const el = $('mains');
+  if (needsSync(el)) return;
+  const mix = currentMix();
+  el.innerHTML = `<div class="cards wide">${mix.mains.map((m) => card(m, `
+    <div class="chips">${procChips(m)}${m.mtx.some((x) => x.on) ? `<span class="chip">To ${m.mtx.map((x, i) => (x.on ? `Matrix ${i + 1}` : '')).filter(Boolean).join(', ')}</span>` : ''}</div>
+    ${feedList(m.feeds, { empty: 'Nothing assigned to this main', showMode: false })}`, { dim: !m.feeds.length && !m.outs.length })).join('')}</div>`;
+}
+
+function renderMatrix() {
+  const el = $('matrix');
+  if (needsSync(el)) return;
+  const mix = currentMix();
+  const used = mix.matrices.filter((x) => x.used);
+  el.innerHTML = used.length
+    ? `<div class="cards">${used.map((x) => card(x, `
+        <div class="chips">${procChips(x)}${x.direct ? `<span class="chip">Direct in: ${esc(x.direct)}</span>` : ''}</div>
+        ${feedList(x.feeds, { empty: 'Nothing sent to this matrix', showMode: false })}`)).join('')}</div>${notInUse(mix.matrices.filter((x) => !x.used))}`
+    : '<div class="empty"><h2>No matrices in use</h2><p>None of the 8 matrices has a name, a source or an output. That’s normal when the PA is fed straight from the mains.</p></div>';
+}
+
+function memberChips(members) {
+  return members.length
+    ? `<div class="members">${members.map((m) => `<span class="member ${m.mute ? 'muted' : ''}">${who(m)}</span>`).join('')}</div>`
+    : '<p class="none">No members</p>';
+}
+
+function renderDca() {
+  const el = $('dca');
+  if (needsSync(el)) return;
+  const mix = currentMix();
+  const dcas = mix.dcas.filter((d) => d.name || d.members.length);
+  const groups = mix.muteGroups.filter((g) => g.name || g.members.length || g.mute);
+  el.innerHTML = `
+    <h2 class="section-title">DCAs</h2>
+    <div class="cards">${dcas.map((d) => card(d, memberChips(d.members))).join('') || '<p class="hint">No DCAs set up.</p>'}</div>
+    ${notInUse(mix.dcas.filter((d) => !dcas.includes(d)))}
+    <h2 class="section-title">Mute groups</h2>
+    <div class="cards">${groups.map((g) => `<article class="card ${g.mute ? 'active' : ''}">
+      <header class="card-head"><span class="card-n">${esc(g.label)}</span><h3>${esc(g.name) || '<span class="hint">no name</span>'}</h3>
+        <span class="card-state">${g.mute ? '<span class="pill mute" title="Every member is muted right now">ACTIVE</span>' : '<span class="hint">off</span>'}</span></header>
+      ${memberChips(g.members)}</article>`).join('') || '<p class="hint">No mute groups set up.</p>'}</div>`;
+}
+
+function renderFx() {
+  const el = $('fx');
+  if (needsSync(el)) return;
+  const mix = currentMix();
+  const warn = mix.emptyInserts.length
+    ? `<div class="diff-box warn-box">Insert switched on with no effect chosen (does nothing): ${mix.emptyInserts.map((r) => `<b>${esc(r.label)}</b> ${esc(r.name)}`).join(', ')}.</div>` : '';
+  el.innerHTML = `${warn}<div class="cards">${mix.fx.map((f) => `<article class="card ${f.loaded ? '' : 'dim'}">
+      <header class="card-head"><span class="card-n">FX ${f.n}</span><h3>${esc(fxLabel(f.model))}</h3>
+        <span class="card-state">${f.loaded && f.model !== fxLabel(f.model) ? `<span class="hint num">${esc(f.model)}</span>` : ''}</span></header>
+      ${f.loaded ? `<div class="chips"><span class="chip">Mix ${esc(f.mix ?? '?')}%</span>${f.users.length ? '' : '<span class="chip warn">Loaded, not used</span>'}</div>
+        ${f.users.length ? `<ul class="plain">${f.users.map((u) => `<li>${who(u)} <span class="hint">· ${esc(u.where)}</span></li>`).join('')}</ul>` : ''}` : '<p class="none">Empty slot</p>'}
+    </article>`).join('')}</div>`;
+}
+
+const MIX_VIEWS = { stagebox: renderStagebox, buses: renderBuses, mains: renderMains, matrix: renderMatrix, dca: renderDca, fx: renderFx };
+
+// Live fader/mute changes re-draw whichever mix view is on screen, at most a few times a second.
+let mixRedraw = null;
+function scheduleMixRedraw() {
+  if (mixRedraw) return;
+  mixRedraw = setTimeout(() => {
+    mixRedraw = null;
+    MIX_VIEWS[visibleView()]?.();
+  }, 300);
+}
+
+// ---- fixes (the only part of the UI that writes to the console) -------------
+const fixState = { checkedAt: null, findings: [], selected: new Set(), busy: false };
+const SEVERITY = { hi: 'Important', mid: 'Improve', low: 'Tidy up', info: 'Note' };
+const STATUS = { fixable: 'Can fix', manual: 'Do on the desk', ok: 'OK now' };
+
+async function checkFixes() {
+  if (fixState.busy) return;
+  fixState.busy = true;
+  $('checkFixesBtn').disabled = true;
+  $('checkFixesBtn').textContent = 'Checking…';
+  try {
+    const res = await api('GET', '/api/fixes');
+    fixState.checkedAt = res.checkedAt;
+    fixState.findings = res.findings;
+    fixState.selected = new Set(res.findings.filter((f) => f.defaultOn).map((f) => f.id));
+    if (res.lastFix) state.lastFix = res.lastFix;
+  } catch (err) { toast(err.message); }
+  fixState.busy = false;
+  $('checkFixesBtn').disabled = false;
+  $('checkFixesBtn').textContent = 'Check console';
+  renderFixes();
+}
+
+function selectedChanges() {
+  return fixState.findings.filter((f) => f.status === 'fixable' && fixState.selected.has(f.id)).flatMap((f) => f.changes);
+}
+
+function renderFixes() {
+  const el = $('fixes');
+  const online = state?.status?.online;
+  $('fixesChecked').textContent = fixState.checkedAt ? `Checked ${when(fixState.checkedAt)}` : '';
+  const lf = state?.lastFix;
+  $('undoFixBtn').hidden = !lf || lf.undone;
+  $('undoFixBtn').textContent = lf ? `Undo last fix (${lf.count} change${lf.count === 1 ? '' : 's'}, ${when(lf.at)})` : 'Undo last fix';
+  const n = selectedChanges().length;
+  $('applyFixesBtn').disabled = !online || !n || state?.status?.writing;
+  $('applyFixesBtn').textContent = n ? `Apply selected fixes (${n} change${n === 1 ? '' : 's'})` : 'Apply selected fixes';
+  if (!fixState.checkedAt) {
+    el.innerHTML = `<div class="empty"><h2>Not checked yet</h2><p>${online ? 'Press <b>Check console</b> to compare the console with the review.' : 'The WING isn’t reachable right now.'}</p></div>`;
+    return;
+  }
+  const order = { fixable: 0, manual: 1, ok: 2 };
+  const list = [...fixState.findings].sort((a, b) => order[a.status] - order[b.status] || (a.report ?? 99) - (b.report ?? 99));
+  el.innerHTML = `<div class="fix-list">${list.map((f) => `
+    <article class="fix sev-${f.severity} st-${f.status}">
+      <header class="fix-head">
+        ${f.status === 'fixable' ? `<input type="checkbox" class="fix-check" id="fix-${f.id}" data-fix="${f.id}" ${fixState.selected.has(f.id) ? 'checked' : ''} aria-label="Fix: ${esc(f.title)}">` : '<span class="fix-check-spacer"></span>'}
+        <label for="fix-${f.id}" class="fix-title">${f.report ? `<span class="fix-n">#${f.report}</span>` : ''}${esc(f.title)}</label>
+        <span class="pill sev">${SEVERITY[f.severity]}</span>
+        <span class="pill status">${STATUS[f.status]}</span>
+      </header>
+      ${f.status === 'ok' ? '' : `<p class="fix-why">${esc(f.why)}</p><p class="fix-what"><b>${f.status === 'fixable' ? 'Fix' : 'What to do'}:</b> ${esc(f.fix)}</p>`}
+      ${f.changes.length ? `<table class="changes"><tbody>${f.changes.map((c) => `<tr><td>${esc(c.label)}</td><td class="num from">${esc(c.fromText)}</td><td class="arrow">→</td><td class="num to">${esc(c.toText)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${f.items.length ? `<ul class="fix-items">${f.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
+    </article>`).join('')}</div>`;
+}
+
+function confirmDialog({ title, lead, items, ok }) {
+  const dlg = $('fixDialog');
+  $('fixDialogTitle').textContent = title;
+  $('fixDialogLead').textContent = lead;
+  $('fixDialogList').innerHTML = items.map((i) => `<li>${i}</li>`).join('');
+  $('fixDialogOk').textContent = ok;
+  dlg.returnValue = '';
+  dlg.showModal();
+  return new Promise((resolve) => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
+}
+
+$('checkFixesBtn').addEventListener('click', checkFixes);
+$('fixes').addEventListener('change', (e) => {
+  const box = e.target.closest('.fix-check');
+  if (!box) return;
+  if (box.checked) fixState.selected.add(box.dataset.fix); else fixState.selected.delete(box.dataset.fix);
+  renderFixes();
+});
+
+$('applyFixesBtn').addEventListener('click', async () => {
+  const changes = selectedChanges();
+  if (!changes.length) return;
+  const ok = await confirmDialog({
+    title: 'Change the console?',
+    lead: `Patchbook will write these ${changes.length} setting${changes.length === 1 ? '' : 's'} to the WING and read each one back. If one doesn’t take, everything is put back.`,
+    items: changes.map((c) => `${esc(c.label)}: <span class="num">${esc(c.fromText)}</span> → <b class="num">${esc(c.toText)}</b>`),
+    ok: `Yes, change ${changes.length} setting${changes.length === 1 ? '' : 's'}`,
+  });
+  if (!ok) return;
+  $('applyFixesBtn').disabled = true;
+  $('applyFixesBtn').textContent = 'Applying…';
+  try {
+    const res = await api('POST', '/api/fixes/apply', { confirm: true, changes: changes.map(({ address, from, to }) => ({ address, from, to })) });
+    toast(`Done: ${res.applied} setting${res.applied === 1 ? '' : 's'} changed and checked. Undo is available.`, true);
+  } catch (err) { toast(err.message); }
+  await checkFixes();
+});
+
+$('undoFixBtn').addEventListener('click', async () => {
+  const lf = state.lastFix;
+  if (!lf) return;
+  const ok = await confirmDialog({
+    title: 'Undo the last fix?',
+    lead: `This puts back the ${lf.count} setting${lf.count === 1 ? '' : 's'} changed ${when(lf.at)}. Settings changed again on the desk since then are left alone.`,
+    items: [],
+    ok: 'Yes, put the old values back',
+  });
+  if (!ok) return;
+  try {
+    const res = await api('POST', '/api/fixes/undo', { confirm: true });
+    toast(`Put back ${res.restored} setting${res.restored === 1 ? '' : 's'}.${res.skipped.length ? ` Left alone (changed since): ${res.skipped.join('; ')}.` : ''}`, !res.skipped.length);
+  } catch (err) { toast(err.message); }
+  await checkFixes();
+});
 
 // ---- saved patches --------------------------------------------------------
 let openSavedId = null;
@@ -290,7 +557,9 @@ function renderAll() {
   renderStatus();
   const active = document.activeElement;
   if (!active?.matches('.cell-input')) renderPatch();
-  renderStagebox();
+  invalidateMix();
+  MIX_VIEWS[visibleView()]?.(); // hidden mix views are drawn when their tab is opened
+  renderFixes();
   renderSaved();
   renderChanges();
   renderSettings();
@@ -299,7 +568,7 @@ function renderAll() {
 function connect() {
   const es = new EventSource('/api/events');
   es.addEventListener('state', (e) => { state = JSON.parse(e.data); renderAll(); });
-  es.addEventListener('status', (e) => { state.status = JSON.parse(e.data); renderStatus(); renderSettings(); });
+  es.addEventListener('status', (e) => { state.status = JSON.parse(e.data); renderStatus(); renderSettings(); renderFixes(); });
   es.addEventListener('note', (e) => {
     const { ch, note } = JSON.parse(e.data);
     state.notes[ch] = note;
@@ -307,9 +576,24 @@ function connect() {
       if (i !== document.activeElement) i.value = note[i.dataset.key] ?? '';
     }
   });
+  es.addEventListener('live-strip', (e) => {
+    const { key, field, value } = JSON.parse(e.data);
+    ((state.liveStrips ??= {})[key] ??= {})[field] = value;
+    invalidateMix();
+    const aux = /^aux\/(\d+)$/.exec(key);
+    const row = aux && document.querySelector(`tr[data-row="aux${aux[1]}"]`);
+    if (row && (field === 'mute' || field === 'fader')) {
+      const base = state.snapshot.aux?.[aux[1] - 1] ?? {};
+      const lv = state.liveStrips[key];
+      row.querySelector('[data-f="live"]').innerHTML = `<span class="flash">${liveHtml({ mute: lv.mute ?? base.mute, fader: lv.fader ?? base.fader })}</span>`;
+    }
+    scheduleMixRedraw();
+  });
   es.addEventListener('live', (e) => {
     const { ch, field, value } = JSON.parse(e.data);
     (state.live[ch] ??= {})[field] = value;
+    invalidateMix();
+    scheduleMixRedraw();
     const row = document.querySelector(`tr[data-row="${ch}"]`);
     if (!row) return;
     if (field === 'mute' || field === 'fader') {

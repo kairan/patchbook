@@ -40,7 +40,90 @@ function buildState() {
     p.set(`/ch/${ch}/in/conn/altgrp`, ['s', 'OFF']);
     p.set(`/ch/${ch}/in/conn/altin`, ['i', 1]);
   }
+  // Keys L/R (S32 17/18) are one stereo source feeding channel 17.
+  p.set('/io/in/A/17/mode', ['s', 'ST']);
+  p.set('/io/in/A/18/mode', ['s', 'ST']);
+  p.set('/ch/17/name', ['s', 'Keys']);
+  p.set('/ch/18/name', ['s', '']);
+  p.set('/ch/18/in/conn/grp', ['s', 'OFF']);
+  p.set('/ch/18/fdr', ['f', -144]);
+  // Walk-in music: USB 1/2 as one stereo source on channel 33.
+  for (const n of [1, 2]) p.set(`/io/in/USB/${n}/mode`, ['s', 'ST']);
+  p.set('/ch/33/name', ['s', 'Walk-in']);
+  p.set('/ch/34/name', ['s', '']);
+  p.set('/ch/34/in/conn/grp', ['s', 'OFF']);
+  p.set('/ch/34/fdr', ['f', -144]);
+  p.set('/aux/1/name', ['s', 'Laptop']);
+  p.set('/aux/1/in/conn/grp', ['s', 'AUX']);
+  p.set('/aux/1/fdr', ['f', -5]);
+
+  // Monitor mixes, a vocal reverb, and the PA.
+  const buses = ['Wedge Pastor', 'Wedge Band', 'IEM Drums', 'IEM Keys', 'IEM Vox 1', 'IEM Vox 2', '', '', '', '', '', 'Stream', 'Vocal Verb'];
+  buses.forEach((name, i) => {
+    const b = i + 1;
+    p.set(`/bus/${b}/name`, ['s', name]);
+    p.set(`/bus/${b}/fdr`, ['f', name ? 0 : -144]);
+    p.set(`/bus/${b}/busmono`, ['i', b <= 6 ? 1 : 0]);
+    if (b <= 6) p.set(`/io/out/A/${b}/grp`, ['s', 'BUS']), p.set(`/io/out/A/${b}/in`, ['i', 2 * b - 1]);
+  });
+  p.set('/bus/13/preins/on', ['i', 1]);
+  p.set('/bus/13/preins/ins', ['s', 'FX1']);
+  p.set('/bus/13/main/1/on', ['i', 1]);
+  p.set('/bus/13/main/1/lvl', ['f', -6]);
+  p.set('/fx/1/mdl', ['s', 'PLATE']);
+  p.set('/fx/1/fxmix', ['i', 100]);
+  p.set('/fx/2/mdl', ['s', 'HALL']);
+  const sends = { 1: [[1, 0], [2, -5], [5, -12]], 2: [[2, -2], [5, -6], [13, -10]], 9: [[3, 0], [2, -15]], 10: [[3, -3]], 17: [[4, 0], [2, -8]] };
+  for (const [ch, list] of Object.entries(sends)) {
+    for (const [b, lvl] of list) {
+      p.set(`/ch/${ch}/send/${b}/on`, ['i', 1]);
+      p.set(`/ch/${ch}/send/${b}/lvl`, ['f', lvl]);
+      p.set(`/ch/${ch}/send/${b}/mode`, ['s', b === 13 ? 'POST' : 'PRE']);
+    }
+  }
+  for (let ch = 1; ch <= 26; ch++) for (const m of [1, 2]) p.set(`/ch/${ch}/main/${m}/on`, ['i', 1]), p.set(`/ch/${ch}/main/${m}/lvl`, ['f', 0]);
+  const tags = (from, to, t) => { for (let ch = from; ch <= to; ch++) p.set(`/ch/${ch}/tags`, ['s', t]); };
+  tags(1, 8, '#D1'); tags(9, 15, '#D4,#M3'); tags(16, 16, '#D2,#M1'); tags(17, 22, '#D3,#M2'); tags(23, 26, '#D5');
+  ['PA', 'Sub', 'Stream', ''].forEach((name, i) => p.set(`/main/${i + 1}/name`, ['s', name]));
+  p.set('/main/1/fdr', ['f', 0]);
+  p.set('/main/2/fdr', ['f', -3]);
+  p.set('/main/2/busmono', ['i', 1]);
+  p.set('/main/2/dly/on', ['i', 1]);
+  p.set('/main/2/dly/dly', ['f', 4.5]);
+  for (const [n, grp, inp] of [[15, 'MAIN', 1], [16, 'MAIN', 2], [14, 'MAIN', 3]]) p.set(`/io/out/A/${n}/grp`, ['s', grp]), p.set(`/io/out/A/${n}/in`, ['i', inp]);
+  ['Vocals', 'Band', 'Keys', 'Drums', 'Speech', '', '', '', '', '', '', '', '', '', '', 'PA'].forEach((name, i) => {
+    p.set(`/dca/${i + 1}/name`, ['s', name]);
+    if (name) p.set(`/dca/${i + 1}/fdr`, ['f', 0]);
+  });
+  ['Band', 'Keys', 'Drums'].forEach((name, i) => p.set(`/mgrp/${i + 1}/name`, ['s', name]));
+  p.set('/mgrp/3/mute', ['i', 1]);
   return p;
+}
+
+// Anything Patchbook asks for that the demo didn't set gets the console's default.
+function fallback(address) {
+  if (!/^\/(ch|aux|bus|main|mtx|dca|mgrp|fx|io)\//.test(address)) return null;
+  const leaf = address.slice(address.lastIndexOf('/') + 1);
+  if (address.startsWith('/io/in/') && leaf === 'mode') return ['s', 'M'];
+  if (address.endsWith('/dir/in')) return ['s', 'OFF'];
+  if (/^[lh1-6][gfq]$/.test(leaf)) return ['f', leaf.endsWith('g') ? 0 : leaf.endsWith('q') ? 1 : 1000]; // EQ band gain/freq/Q
+  switch (leaf) {
+    case 'name': case 'tags': return ['s', ''];
+    case 'grp': case 'altgrp': return ['s', 'OFF'];
+    case 'ins': return ['s', 'NONE'];
+    case 'mdl': return ['s', address.startsWith('/fx/') ? 'NONE' : 'COMP'];
+    case 'mode': return ['s', 'PRE'];
+    case 'fdr': case 'lvl': return ['f', -144];
+    case 'dly': case 'g': case 'pan': return ['f', 0];
+    case 'thr': return ['f', -40];
+    case 'att': return ['f', 10];
+    case 'rel': return ['f', 200];
+    case 'ratio': return ['f', 3];
+    case 'lcf': return ['f', 80];
+    case 'fxmix': return ['i', 100];
+    case 'in': case 'altin': case 'col': return ['i', 1];
+    default: return ['i', 0];
+  }
 }
 
 // WING query replies are ",s" for strings and ",sff"/",sfi" (text, 0..1 raw, native) for numbers.
@@ -52,6 +135,7 @@ function reply(address, [type, value]) {
 
 export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING' } = {}) {
   const params = buildState();
+  const clamps = new Map(); // address -> max value, to mimic a console that won't take some values
   const ident = `WING,${host === '0.0.0.0' ? '127.0.0.1' : host},${name},ngc-full,DEMO0001,3.1.0`;
   let subscriber = null; // { port, address, until }
 
@@ -59,9 +143,20 @@ export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING' } = {
   osc.on('message', (buf, rinfo) => {
     let msg;
     try { msg = decode(buf); } catch { return; }
-    if (msg.address === '/?') return osc.send(encode('/?', [{ type: 's', value: ident }]), rinfo.port, rinfo.address);
+    // Real firmware 3.x replies to "/?" with address "/*".
+    if (msg.address === '/?') return osc.send(encode('/*',[{ type: 's', value: ident }]), rinfo.port, rinfo.address);
     if (msg.address === '/*S') { subscriber = { ...rinfo, until: Date.now() + 10000 }; return; }
-    const v = params.get(msg.address);
+    const v = params.get(msg.address) ?? fallback(msg.address);
+    // A message with a value is a write (the real console doesn't echo it back).
+    if (msg.args.length) {
+      if (!v) return;
+      const [type] = v;
+      const raw = msg.args[0];
+      let value = type === 's' ? String(raw) : type === 'i' ? Math.round(Number(raw)) : Number(raw);
+      if (clamps.has(msg.address)) value = Math.min(value, clamps.get(msg.address));
+      params.set(msg.address, [type, value]);
+      return;
+    }
     if (v) osc.send(reply(msg.address, v), rinfo.port, rinfo.address);
   });
 
@@ -90,7 +185,7 @@ export async function startFakeWing({ host = '0.0.0.0', name = 'Demo WING' } = {
     new Promise((r) => osc.bind(2223, host, r)),
     new Promise((r) => disc.bind(2222, host, r)),
   ]);
-  return { params, close: () => { clearInterval(timer); osc.close(); disc.close(); } };
+  return { params, clamps, close: () => { clearInterval(timer); osc.close(); disc.close(); } };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

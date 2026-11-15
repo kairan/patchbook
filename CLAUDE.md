@@ -1,6 +1,8 @@
 # Patchbook
 
-A local web app that reads a Behringer WING console (OSC on UDP 2223) and keeps a patch sheet for an S32 stage box. It is read-only: never add code that writes parameters to the console unless the user explicitly asks for it.
+A local web app that reads a Behringer WING console (OSC on UDP 2223) and keeps a patch sheet for an S32 stage box. It is read-only, with one exception the user asked for: the **Fixes** tab (`lib/fixes.js`, `POST /api/fixes/apply` and `/api/fixes/undo`) writes the fixes from the mix review, only after the user confirms them in the UI. Never add other code that writes parameters to the console unless the user explicitly asks for it, and never call the apply/undo routes (or `applyChanges`/`undoChanges`) yourself: a person presses that button.
+
+How the write path stays safe (keep these properties if you change it): the server only writes changes that a fresh check still proposes, with the same before/after values the user saw; it refuses if anything changed on the desk since the check; it first runs a write test on an empty, unpatched channel; every write is read back, and a failed one rolls back everything already written; each apply is logged in `fixLog` so it can be undone. Values are written with the type the console reports (`,f -20` sets -20 dB; floats are native values, not 0..1).
 
 ## Mixer overview
 
@@ -14,6 +16,7 @@ The computer running this must be on the same network as the WING. If the overvi
 
 ## Code
 
-- `lib/wing.js`: OSC client (query, discovery, `/*S` subscription). `lib/patch.js`: reads the console and diffs snapshots. `server.js`: HTTP API and SSE. `public/`: the UI, with no build step.
+- `lib/wing.js`: OSC client (query, discovery, `/*S` subscription). `lib/patch.js`: reads the console (channels, aux, buses, mains, matrices, DCAs, mute groups, FX, outputs) and diffs snapshots. `public/mix.js`: works out who feeds each bus/main/matrix, DCA/mute group members, FX users and S32 jacks; shared by the server overview and the UI. `server.js`: HTTP API and SSE. `public/`: the UI, with no build step.
+- Output routing counts buses/mains/matrices in L/R pairs (`BUS 25` = Bus 13 L). Stereo sources (`/io/in/.../mode` = `ST`) use an odd/even input pair.
 - `tools/fake-wing.js`: simulated console used by `--demo` and the tests. Tests: `node --test test/`.
 - The OSC paths come from the "WING Remote Protocols" document by Patrick-Gilles Maillot.
