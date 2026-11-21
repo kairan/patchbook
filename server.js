@@ -15,6 +15,7 @@ import { readRecorder, recorderModel, recorderAction, actionsFor, stateText } fr
 import { fxLabel } from './public/labels.js';
 import { translator, msg } from './public/i18n.js';
 import { mixModel, withLive } from './public/mix.js';
+import { normalizePlan } from './public/plan.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEMO = process.argv.includes('--demo');
@@ -431,6 +432,25 @@ async function api(req, res, url) {
       broadcast('state', publicState());
       return json(res, 200, { deleted: entry.id });
     }
+  }
+
+  // ---- Re-patch plan: a layout the user is planning for the stage box. Stored in Patchbook's own
+  // file only; nothing here talks to the console (the person re-patches on the desk).
+  if (route === 'POST /api/plan') {
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: t('Send JSON.') });
+    const body = await readBody(req);
+    const slots = normalizePlan(body.slots);
+    if (!slots) return json(res, 400, { error: t('That plan isn’t valid (each input can be used only once).') });
+    store.data.plan = { at: new Date().toISOString(), slots };
+    store.save();
+    broadcast('plan', store.data.plan);
+    return json(res, 200, { plan: store.data.plan });
+  }
+  if (route === 'DELETE /api/plan') {
+    delete store.data.plan;
+    store.save();
+    broadcast('plan', null);
+    return json(res, 200, { plan: null });
   }
 
   // ---- Fixes: the only routes that write to the console ----

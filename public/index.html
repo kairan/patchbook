@@ -24,6 +24,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-view="patch" aria-selected="true"><span data-i18n>Channels</span></button>
     <button role="tab" data-view="stagebox"><span data-i18n>Stage box</span></button>
+    <button role="tab" data-view="plan"><span data-i18n>Re-patch</span></button>
     <button role="tab" data-view="buses"><span data-i18n>Buses</span></button>
     <button role="tab" data-view="mains"><span data-i18n>Mains</span></button>
     <button role="tab" data-view="matrix"><span data-i18n>Matrix</span></button>
@@ -62,6 +63,24 @@
       <h2 class="section-title" data-i18n>Outputs</h2>
       <div class="stagebox outs" id="stageboxOuts"></div>
       <div id="otherOuts"></div>
+    </section>
+
+    <section id="view-plan" class="view" hidden>
+      <p class="hint" data-i18n>Plan a new layout for the stage box inputs. Drag an input onto another, or tap one and then tap where it goes. This only plans: nothing changes on the console. Then follow the list below on the stage box and on the desk.</p>
+      <div class="toolbar">
+        <div class="seg" role="group" id="planMode">
+          <button type="button" data-mode="swap" aria-pressed="true" data-i18n>Swap</button>
+          <button type="button" data-mode="insert" aria-pressed="false" data-i18n>Insert and push the rest</button>
+        </div>
+        <button class="btn" type="button" id="planUndo" data-i18n>Undo</button>
+        <button class="btn" type="button" id="planReset" data-i18n>Start again from the console</button>
+        <span class="spacer"></span>
+        <span class="hint" id="planSaved"></span>
+        <button class="btn" type="button" id="planCopy" data-i18n>Copy the list</button>
+      </div>
+      <div class="plan-grid" id="planGrid"></div>
+      <div class="plan-edit" id="planEdit" hidden></div>
+      <div class="plan-steps" id="planSteps"></div>
     </section>
 
     <section id="view-buses" class="view" hidden>

@@ -19,6 +19,7 @@ function buildState() {
     p.set(`/io/in/A/${n}/name`, ['s', name]);
     p.set(`/io/in/A/${n}/vph`, ['i', vph]);
     p.set(`/io/in/A/${n}/g`, ['f', n <= 32 ? 20 + ((n * 7) % 25) : 0]);
+    p.set(`/io/in/A/${n}/col`, ['i', COLORS[n - 1] ?? 1]);
   }
   for (let n = 1; n <= 8; n++) {
     p.set(`/io/in/LCL/${n}/name`, ['s', n === 1 ? 'Talkback' : '']);
