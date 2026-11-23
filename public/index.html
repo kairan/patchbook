@@ -31,6 +31,7 @@
     <button role="tab" data-view="dca"><span data-i18n>DCA</span></button>
     <button role="tab" data-view="fx"><span data-i18n>Effects</span></button>
     <button role="tab" data-view="record"><span data-i18n>Recording</span> <span class="count rec" id="recCount" hidden>REC</span></button>
+    <button role="tab" data-view="split"><span data-i18n>Split tracks</span> <span class="count" id="splitCount" hidden></span></button>
     <button role="tab" data-view="fixes"><span data-i18n>Fixes</span></button>
     <button role="tab" data-view="saved"><span data-i18n>Saved</span> <span class="count" id="savedCount" hidden></span></button>
     <button role="tab" data-view="changes"><span data-i18n>Changes</span> <span class="count" id="changeCount" hidden></span></button>
@@ -124,6 +125,23 @@
       <h2 class="section-title" data-i18n>What each track records</h2>
       <p class="hint" data-i18n>Change these on the desk: <b>Routing → Outputs</b>, groups <b>WLIVE REC</b> (SD cards), <b>RECORDER</b> (USB stick) and <b>USB</b> (computer). The SD card and USB record each input after its gain, before EQ, compressor and fader.</p>
       <div id="recTracks"></div>
+    </section>
+
+    <section id="view-split" class="view" hidden>
+      <p class="hint" data-i18n>Put the WING-LIVE SD card in this computer’s card reader, or add a folder where you already copied the card’s files. Patchbook splits each recording into one WAV file per track, named after what fed each track. From a card it first copies the recording to the folder below. It only reads the card and the source folders: it never deletes or formats anything (clear the card on the WING).</p>
+      <div class="card split-settings">
+        <label class="split-dest" for="splitSrc"><span data-i18n>Read from</span></label>
+        <p class="hint" data-i18n>A WING-LIVE card in the card reader shows up by itself. To use files already on this computer, add the folder they’re in (the copied X_LIVE folder, or the recording folders).</p>
+        <div class="row"><input id="splitSrc" autocomplete="off" spellcheck="false" placeholder="/Users/…/X_LIVE"><button class="btn" type="button" id="splitSrcPick" hidden data-i18n>Choose…</button><button class="btn" type="button" id="splitSrcAdd" data-i18n>Add folder</button></div>
+      </div>
+      <div class="card split-settings">
+        <label class="split-dest" for="splitDest"><span data-i18n>Save in this folder (on this computer)</span></label>
+        <div class="row"><input id="splitDest" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="splitDestPick" hidden data-i18n>Choose…</button><button class="btn" type="button" id="splitDestSave" data-i18n>Use this folder</button></div>
+        <span class="hint inline" id="splitFree"></span>
+        <label class="check"><input type="checkbox" id="splitVerify"> <span data-i18n>From a card: also check the copy byte by byte (reads the card twice, so it takes longer)</span></label>
+      </div>
+      <div id="splitJob"></div>
+      <div id="splitCards"></div>
     </section>
 
     <section id="view-fixes" class="view" hidden>

@@ -2,3 +2,5 @@ data/*.json
 data/*.tmp
 data/*.broken-*
 node_modules/
+data/*.log
+data/*.html

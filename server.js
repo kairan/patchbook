@@ -16,6 +16,9 @@ import { fxLabel } from './public/labels.js';
 import { translator, msg } from './public/i18n.js';
 import { mixModel, withLive } from './public/mix.js';
 import { normalizePlan } from './public/plan.js';
+import { findCards, listSessions, sessionDirs, readSession, defaultRoots, freeSpace, spaceNeeded } from './lib/split.js';
+import { SplitJobs, estimateSeconds, namesFromSources, matchCapture, defaultSplitDir } from './lib/split-jobs.js';
+import { execFile } from 'node:child_process';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DEMO = process.argv.includes('--demo');
@@ -180,9 +183,145 @@ async function sync() {
   }
 }
 
+// ---- Split tracks: names noted when a recording starts ----------------------------
+// The tracks of a WING-LIVE recording are named after what fed them when it was recorded. Patchbook
+// reads the card recorder's state every 15 s (and on each Recording tab read): when a card starts
+// recording, it notes each track's source name; when it stops, the time. Read-only, like every poll.
+// The card's track routing as last read from the console (kept on disk), so a split can name the
+// tracks the way the WING maps them even when the console is off.
+function rememberRouting(v, at) {
+  const routing = Object.fromEntries(Object.entries(v).filter(([k]) => k.startsWith('/io/out/CRD/')));
+  if (!Object.keys(routing).length) return;
+  const before = store.data.cardRouting;
+  const same = before && JSON.stringify(before.v) === JSON.stringify(routing);
+  store.data.cardRouting = { at, v: routing, names: same ? before.names : null };
+  if (!same || !before.names) {
+    const m = recorderModel({ ...routing, at }, routing, store.data.snapshot);
+    store.data.cardRouting.names = namesFromSources(m.cards[0].sources);
+  }
+  store.save();
+}
+
+const recSeen = { 1: undefined, 2: undefined };
+let recWatching = false;
+async function noteRecorder(model = null) {
+  if (!status.online || recWatching) return;
+  recWatching = true;
+  try {
+    let m = model;
+    let states = m ? { 1: m.cards[0].state, 2: m.cards[1].state } : null;
+    if (!states) {
+      const v = await wing.values(['/cards/wlive/1/$stat/state', '/cards/wlive/2/$stat/state'], 2);
+      states = { 1: v['/cards/wlive/1/$stat/state'], 2: v['/cards/wlive/2/$stat/state'] };
+    }
+    const caps = (store.data.recordings ??= []);
+    for (const n of [1, 2]) {
+      const st = states[n] ?? null;
+      const before = recSeen[n];
+      recSeen[n] = st;
+      if (st === 'REC' && before !== 'REC' && before !== 'PPAUSE') {
+        if (!m || !model) {
+          const r = await readRecorder(wing, { routing: true });
+          Object.assign(recorderRouting, { v: r.v, at: Date.now() });
+          rememberRouting(r.v, r.at);
+          m = recorderModel({ ...r.v, at: r.at }, r.v, store.data.snapshot);
+        }
+        // `joined`: Patchbook (re)started while this card was already recording.
+        caps.unshift({ start: new Date().toISOString(), stop: null, card: n, joined: before === undefined, tracks: namesFromSources(m.cards[n - 1].sources) });
+        caps.length = Math.min(caps.length, 100);
+        store.save();
+      } else if (st === 'STOP' && (before === 'REC' || before === 'PPAUSE')) {
+        const c = caps.find((x) => x.card === n && !x.stop);
+        if (c) { c.stop = new Date().toISOString(); store.save(); }
+      }
+    }
+    // Keep the remembered routing fresh (every 10 min) even when nobody opens the Recording tab.
+    if (!model && Date.now() - new Date(store.data.cardRouting?.at ?? 0).getTime() > 10 * 60e3) {
+      const r = await readRecorder(wing, { routing: true });
+      Object.assign(recorderRouting, { v: r.v, at: Date.now() });
+      rememberRouting(r.v, r.at);
+    }
+  } catch {} finally { recWatching = false; }
+}
+setInterval(() => noteRecorder(), 15000);
+
+const splitJobs = new SplitJobs({ store, onChange: (v) => broadcast('split', v) });
+const cardRoots = () => (process.env.PATCHBOOK_CARD_ROOTS ? process.env.PATCHBOOK_CARD_ROOTS.split(path.delimiter) : defaultRoots());
+const splitDir = () => store.data.settings.splitDir || defaultSplitDir();
+
+// Where split tracks may be written: a folder in this user's home, or on another disk (/Volumes,
+// /media), never on the card itself.
+function destProblem(dest, cards) {
+  if (!dest || !path.isAbsolute(dest)) return 'Type the full path of a folder on this computer, like {example}.';
+  const d = path.resolve(dest);
+  const home = os.homedir();
+  const disks = ['/Volumes/', '/media/', '/run/media/', '/mnt/'];
+  if (!(d === home || d.startsWith(home + path.sep) || disks.some((x) => d.startsWith(x)))) return 'Choose a folder inside your home folder ({home}) or on another disk.';
+  if (cards.some((c) => d === c.path || d.startsWith(c.path + path.sep))) return 'That folder is on the card itself. Choose one on the computer.';
+  try { if (fs.existsSync(d) && !fs.statSync(d).isDirectory()) return 'That is a file, not a folder.'; } catch {}
+  return null;
+}
+
+// The Mac's own folder dialog (Finder's), only for a page open on this computer: on a phone the
+// dialog would pop up on the Mac's screen instead.
+const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+const canChooseFolder = (req) => process.platform === 'darwin' && isLocal(req);
+function chooseFolder(start, prompt) {
+  const q = (x) => `"${String(x).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const script = `activate\nPOSIX path of (choose folder with prompt ${q(prompt)} default location (POSIX file ${q(start)}))`;
+  return new Promise((resolve) => execFile('osascript', ['-e', script], { timeout: 10 * 60e3 }, (err, stdout, stderr) => {
+    if (err) return resolve(/-128/.test(stderr) ? { cancelled: true } : { error: (stderr || err.message).trim() });
+    resolve({ path: stdout.trim().replace(/\/$/, '') || '/' });
+  }));
+}
+
+// Where recordings come from: WING-LIVE cards in the reader (found by themselves) and folders on the
+// computer where the card's files were already copied (added on the page, settings.splitSources).
+function splitSources() {
+  const cards = findCards(cardRoots()).map((c) => ({ ...c, kind: 'card' }));
+  const folders = (store.data.settings.splitSources ?? []).filter((p) => !cards.some((c) => c.path === p))
+    .map((p) => ({ path: p, name: path.basename(p) || p, kind: 'folder', missing: !fs.existsSync(p) }));
+  return [...cards, ...folders];
+}
+
+function sourceProblem(dir) {
+  if (!dir || !path.isAbsolute(dir)) return 'Type the full path of a folder on this computer, like {example}.';
+  const d = path.resolve(dir);
+  const home = os.homedir();
+  if (!(d === home || d.startsWith(home + path.sep) || ['/Volumes/', '/media/', '/run/media/', '/mnt/'].some((x) => d.startsWith(x)))) return 'Choose a folder inside your home folder ({home}) or on another disk.';
+  try { if (!fs.statSync(d).isDirectory()) return 'That is a file, not a folder.'; } catch { return 'That folder doesn’t exist.'; }
+  if (!sessionDirs(d).length) return 'No WING-LIVE recordings in that folder. Choose the folder with the files copied from the card (X_LIVE, or the recording folders inside it).';
+  return null;
+}
+
+function findSession(sourcePath, id) {
+  const card = splitSources().find((c) => c.path === sourcePath && !c.missing);
+  if (!card || typeof id !== 'string') return null;
+  const dir = sessionDirs(card.path).find((x) => x.id === id)?.dir;
+  if (!dir) return null;
+  try { return { card, session: readSession(dir) }; } catch (err) { return { card, error: err.message }; }
+}
+
+/** Names for a recording's tracks: noted when it started, else the console's current names. */
+async function splitNames(session) {
+  const cap = matchCapture(session, store.data.recordings ?? []);
+  if (cap) return { from: 'recording', at: cap.start, tracks: cap.tracks };
+  if (status.online) {
+    try {
+      const r = await readRecorder(wing, { routing: true });
+      Object.assign(recorderRouting, { v: r.v, at: Date.now() });
+      rememberRouting(r.v, r.at);
+      return { from: 'desk', at: r.at, tracks: store.data.cardRouting.names };
+    } catch {}
+  }
+  const last = store.data.cardRouting;
+  if (last?.names) return { from: 'lastKnown', at: last.at, tracks: last.names };
+  return { from: 'none', at: null, tracks: [] };
+}
+
 function publicState() {
   const { saved, ...rest } = store.data;
-  const { fixLog, ...shown } = rest;
+  const { fixLog, recordings, splitLog, cardRouting, ...shown } = rest; // the Split tracks tab reads its own
   return { ...shown, saved: saved.map(savedSummary), status, live, liveStrips, lastFix: lastFix(), demo: DEMO,
     offline: OFFLINE ? { name: offlinePatch.name, at: offlinePatch.at } : null };
 }
@@ -533,11 +672,12 @@ async function api(req, res, url) {
     // Routing changes rarely: read it on open (?full) and every 30 s; status on every poll.
     const full = url.searchParams.has('full') || !recorderRouting.v || Date.now() - recorderRouting.at > 30000;
     const r = await readRecorder(wing, { routing: full });
-    if (full) Object.assign(recorderRouting, { v: r.v, at: Date.now() });
+    if (full) { Object.assign(recorderRouting, { v: r.v, at: Date.now() }); rememberRouting(r.v, r.at); }
     const model = recorderModel({ ...r.v, at: r.at }, recorderRouting.v, store.data.snapshot, t);
     // Offline copies saved before Patchbook read the recorders don't have their routing.
     model.routingMissing = OFFLINE && !offlinePatch.image.params['/io/out/CRD/1/grp'];
     if (model.routingMissing) model.warnings = model.warnings.filter((w) => !w.routing);
+    if (full) noteRecorder(model).catch(() => {}); // a card that just started: note its track names
     return json(res, 200, model);
   }
 
@@ -571,6 +711,142 @@ async function api(req, res, url) {
       status.writing = false;
       broadcast('status', status); // the state sent above still said "writing"
     }
+  }
+
+  // ---- Split tracks: WING-LIVE card in this computer's reader → one WAV per track ----
+  // Reads the card only (never writes, deletes or formats it) and never talks to the console.
+  if (route === 'GET /api/split') {
+    const log = store.data.splitLog ?? [];
+    const sp = splitJobs.speeds;
+    return json(res, 200, {
+      dest: splitDir(), free: freeSpace(splitDir()), canEject: process.platform === 'darwin', canChoose: canChooseFolder(req),
+      sources: splitSources().map((c) => ({
+        ...c,
+        busy: splitJobs.busyWith(c.path),
+        sessions: c.missing ? [] : listSessions(c.path).map((x) => x.error ? { id: x.id, error: x.error } : {
+          id: x.id, start: x.start, seconds: x.seconds, channels: x.channels, rate: x.rate, bits: x.bits, bytes: x.bytes,
+          pieces: x.pieces.length, markers: x.markers.length,
+          queued: splitJobs.has(c.path, x.id),
+          done: log.filter((l) => l.id === x.id && l.start === x.start && fs.existsSync(l.outDir)).map((l) => l.outDir)[0] ?? null,
+          estimateS: Math.round(estimateSeconds(x.bytes, false, sp, c.kind === 'card')), estimateVerifyS: Math.round(estimateSeconds(x.bytes, true, sp, c.kind === 'card')),
+        }),
+      })),
+      job: splitJobs.view(),
+    });
+  }
+
+  if (route === 'GET /api/split/tracks') {
+    const found = findSession(url.searchParams.get('card'), url.searchParams.get('id'));
+    if (!found) return json(res, 404, { error: t('That recording isn’t on a card in this computer any more.') });
+    if (found.error) return json(res, 422, { error: found.error });
+    const names = await splitNames(found.session);
+    const byTrack = new Map(names.tracks.map((x) => [x.track, x]));
+    return json(res, 200, {
+      from: names.from, at: names.at,
+      tracks: Array.from({ length: found.session.channels }, (_, i) => {
+        const x = byTrack.get(i + 1);
+        return { track: i + 1, name: x?.name ?? '', off: !!x?.off, include: names.from === 'none' ? true : !!x && !x.off };
+      }),
+    });
+  }
+
+  if (route === 'POST /api/split') {
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: t('Send JSON.') });
+    const body = await readBody(req);
+    const found = findSession(String(body.card ?? ''), body.id);
+    if (!found) return json(res, 404, { error: t('That recording isn’t on a card in this computer any more.') });
+    if (found.error) return json(res, 422, { error: found.error });
+    if (splitJobs.has(found.card.path, found.session.id)) return json(res, 409, { error: t('That recording is already being split.') });
+    const dest = path.resolve(str(body.dest ?? splitDir(), 1024).trim() || splitDir());
+    const problem = destProblem(dest, findCards(cardRoots()));
+    if (problem) return json(res, 400, { error: t(problem, { example: defaultSplitDir(), home: os.homedir() }) });
+    const tracks = (Array.isArray(body.tracks) ? body.tracks : [])
+      .map((x) => ({ track: Number(x?.track), name: str(x?.name, 40).trim() }))
+      .filter((x, i, all) => Number.isInteger(x.track) && x.track >= 1 && x.track <= found.session.channels && all.findIndex((y) => y.track === x.track) === i);
+    if (!tracks.length) return json(res, 400, { error: t('Choose at least one track.') });
+    // Room for the copy and the tracks of this one and of the ones already waiting.
+    const copy = found.card.kind === 'card'; // files already on the computer are split where they are
+    const waiting = [splitJobs.current, ...splitJobs.queue].filter(Boolean).reduce((n, j) => n + spaceNeeded(j.session, j.tracks.length, j.copy), 0);
+    const need = spaceNeeded(found.session, tracks.length, copy) + waiting;
+    const free = freeSpace(dest);
+    if (free != null && free < need * 1.02) return json(res, 507, { error: t('Not enough room on the computer: this needs {need} GB and {free} GB are free.', { need: (need / 1e9).toFixed(1), free: (free / 1e9).toFixed(1) }) });
+    const namesFrom = ['recording', 'desk', 'lastKnown', 'none'].includes(body.namesFrom) && !body.namesEdited ? body.namesFrom : 'typed';
+    store.data.settings.splitDir = dest;
+    store.save();
+    const job = splitJobs.add({ card: found.card.path, session: found.session, dest, copy, verify: copy && body.verify === true, tracks, namesFrom, lang: req.headers['x-lang'] ?? 'pt' });
+    return json(res, 200, { key: job.key, outDir: job.outDir, job: splitJobs.view() });
+  }
+
+  if (route === 'POST /api/split/cancel') {
+    const body = await readBody(req);
+    if (!splitJobs.cancel(String(body.key ?? ''))) return json(res, 404, { error: t('Nothing to cancel.') });
+    return json(res, 200, { job: splitJobs.view() });
+  }
+
+  if (route === 'POST /api/split/dest') {
+    const body = await readBody(req);
+    const dest = path.resolve(str(body.dest, 1024).trim());
+    const problem = destProblem(dest, findCards(cardRoots()));
+    if (problem) return json(res, 400, { error: t(problem, { example: defaultSplitDir(), home: os.homedir() }) });
+    store.data.settings.splitDir = dest;
+    store.save();
+    return json(res, 200, { dest, free: freeSpace(dest) });
+  }
+
+  if (route === 'POST /api/split/sources') {
+    const body = await readBody(req);
+    const list = (store.data.settings.splitSources ??= []);
+    if (body.remove != null) {
+      const p = String(body.remove);
+      if (splitJobs.busyWith(p)) return json(res, 409, { error: t('A split is still reading this folder. Wait for it, or cancel it first.') });
+      store.data.settings.splitSources = list.filter((x) => x !== p);
+    } else {
+      const d = path.resolve(str(body.add, 1024).trim() || '.');
+      const problem = sourceProblem(str(body.add, 1024).trim() && d);
+      if (problem) return json(res, 400, { error: t(problem, { example: path.join(os.homedir(), 'Music'), home: os.homedir() }) });
+      if (!list.includes(d)) list.push(d);
+    }
+    store.save();
+    return json(res, 200, { sources: store.data.settings.splitSources });
+  }
+
+  if (route === 'POST /api/split/choose-source') {
+    if (!canChooseFolder(req)) return json(res, 403, { error: t('The folder window only opens on the computer running Patchbook. Type the path instead.') });
+    const pick = await chooseFolder(os.homedir(), t('Choose the folder with the files copied from the WING-LIVE card'));
+    if (pick.cancelled) return json(res, 200, { cancelled: true });
+    if (pick.error) return json(res, 500, { error: t('Couldn’t open the folder window: {why}', { why: pick.error }) });
+    const problem = sourceProblem(pick.path);
+    if (problem) return json(res, 400, { error: t(problem, { example: path.join(os.homedir(), 'Music'), home: os.homedir() }) });
+    const list = (store.data.settings.splitSources ??= []);
+    if (!list.includes(pick.path)) list.push(pick.path);
+    store.save();
+    return json(res, 200, { added: pick.path });
+  }
+
+  if (route === 'POST /api/split/choose-dest') {
+    if (!canChooseFolder(req)) return json(res, 403, { error: t('The folder window only opens on the computer running Patchbook. Type the path instead.') });
+    const now = splitDir();
+    const start = fs.existsSync(now) ? now : os.homedir();
+    const pick = await chooseFolder(start, t('Where should the split tracks be saved?'));
+    if (pick.cancelled) return json(res, 200, { cancelled: true });
+    if (pick.error) return json(res, 500, { error: t('Couldn’t open the folder window: {why}', { why: pick.error }) });
+    const problem = destProblem(pick.path, findCards(cardRoots()));
+    if (problem) return json(res, 400, { error: t(problem, { example: defaultSplitDir(), home: os.homedir() }) });
+    store.data.settings.splitDir = pick.path;
+    store.save();
+    return json(res, 200, { dest: pick.path, free: freeSpace(pick.path) });
+  }
+
+  // Ejects the card from the computer (macOS), so it can be pulled out safely. Never while a split reads it.
+  if (route === 'POST /api/split/eject') {
+    const body = await readBody(req);
+    const card = splitSources().find((c) => c.kind === 'card' && c.path === String(body.card ?? ''));
+    if (!card) return json(res, 404, { error: t('That card isn’t in this computer any more.') });
+    if (process.platform !== 'darwin') return json(res, 501, { error: t('Eject the card from the computer’s file manager.') });
+    if (splitJobs.busyWith(card.path)) return json(res, 409, { error: t('A split is still reading this card. Wait for it, or cancel it first.') });
+    const out = await new Promise((resolve) => execFile('diskutil', ['eject', card.path], { timeout: 30000 }, (err, stdout, stderr) => resolve({ err, text: `${stdout}${stderr}`.trim() })));
+    if (out.err) return json(res, 500, { error: t('The computer couldn’t eject the card: {why}', { why: out.text || out.err.message }) });
+    return json(res, 200, { ok: true });
   }
 
   if (route === 'GET /api/overview.md') {

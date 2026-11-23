@@ -375,3 +375,38 @@ input[type="search"] { min-width: 260px; flex: 0 1 340px; }
   .ch-grid, #view-patch .section-title { display: none !important; }
   .print-only { display: block; }
 }
+
+/* ---- split tracks ---- */
+.split-settings { margin-bottom: 14px; }
+.split-settings .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.split-settings #splitDest, .split-settings #splitSrc { flex: 1 1 320px; min-width: 0; font-family: var(--mono); font-size: 13px; }
+.split-dest { font-size: 14px; font-weight: 600; }
+.split-card { margin-bottom: 14px; }
+.split-card .card-head .card-n { overflow-wrap: anywhere; white-space: normal; }
+.split-session { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+.split-session .hint { margin: 0; }
+.split-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.split-line .spacer { flex: 1; }
+.split-when { display: grid; gap: 2px; min-width: 0; }
+.chip.ok { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); color: var(--ok); }
+.split-names { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; display: grid; gap: 10px; }
+.split-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 12px; }
+.split-track { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.split-track .num { color: var(--muted); font-family: var(--mono); font-size: 12px; width: 20px; }
+.split-track .cell-input { flex: 1; min-width: 0; }
+.split-track.skip .cell-input { opacity: .45; }
+.split-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.split-go .spacer { flex: 1; }
+.split-job { margin-bottom: 14px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.split-job .row { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 14px; }
+.split-job .row .spacer { flex: 1; }
+.split-job .hint { margin: 0; overflow-wrap: anywhere; }
+.split-steps { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; font-size: 13px; }
+.split-steps li { padding: 2px 10px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.split-steps li.now { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.split-steps li.past { color: var(--ok); }
+.split-steps li.past::before { content: "✓ "; }
+.bar { height: 10px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--accent); transition: width .4s linear; }
+.split-done code, .split-session code { overflow-wrap: anywhere; }
+.warn-text { color: #ff8a82; }

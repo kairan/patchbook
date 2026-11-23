@@ -62,6 +62,7 @@ for (const b of document.querySelectorAll('.tabs button')) {
     if (state) MIX_VIEWS[b.dataset.view]?.(); // pick up live changes made while the tab was hidden
     if (b.dataset.view === 'fixes' && state?.status?.online && !fixState.checkedAt) checkFixes();
     if (b.dataset.view === 'record') readRecorders(true);
+    if (b.dataset.view === 'split') loadSplit();
   });
 }
 try { showView(localStorage.getItem('patchbook.view') || 'patch'); } catch { showView('patch'); }
@@ -957,6 +958,271 @@ $('recorders').addEventListener('click', async (e) => {
   await readRecorders();
 });
 
+// ---- split tracks -----------------------------------------------------------
+// A WING-LIVE card in this computer's reader: copy a recording off it and split it into one WAV per
+// track. The server does the work (lib/split.js); this shows the card, the names and the progress.
+const splitState = { data: null, error: null, open: null, names: {}, loading: false, finishedSeen: null };
+const GB = (b) => (b / 1e9).toLocaleString(LOCALE, { maximumFractionDigits: b >= 10e9 ? 0 : 1 });
+const sizeText = (b) => (b < 1e9 ? `${Math.max(1, Math.round(b / 1e6))} MB` : `${GB(b)} GB`);
+const hms = (sec) => (sec == null ? '—' : `${Math.floor(sec / 3600)}:${String(Math.floor(sec / 60) % 60).padStart(2, '0')}:${String(Math.floor(sec % 60)).padStart(2, '0')}`);
+const aboutMin = (sec) => (sec == null ? '' : sec < 90 ? t('about 1 min') : sec < 3600 ? t('about {n} min', { n: Math.round(sec / 60) }) : t('about {h} h {m} min', { h: Math.floor(sec / 3600), m: Math.round((sec % 3600) / 60) }));
+// The console's clock, shown as it is ("2026-11-22T10:29:52" → "dom., 22 de nov. 10:29").
+const consoleTime = (s) => (s ? new Date(s).toLocaleString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+const sessionKey = (card, id) => `${card}|${id}`;
+const PHASE = { copy: 'Copying from the card', verify: 'Checking the copy', split: 'Splitting into tracks' };
+
+async function loadSplit() {
+  if (splitState.loading) return;
+  splitState.loading = true;
+  try { splitState.data = await api('GET', '/api/split'); splitState.error = null; } catch (err) { splitState.error = err.message; }
+  splitState.loading = false;
+  splitState.finishedSeen = splitState.data?.job.finished.length ?? null;
+  renderSplit();
+}
+// While the tab is open, look for a card every 4 s (it can go in or out at any time).
+setInterval(() => { if (!document.hidden && visibleView() === 'split') loadSplit(); }, 4000);
+
+function splitEstimate(x) { return $('splitVerify').checked ? x.estimateVerifyS : x.estimateS; }
+
+function renderSplit() {
+  const d = splitState.data;
+  const job = d?.job;
+  const running = job ? [job.current, ...job.queued].filter(Boolean).length : 0;
+  $('splitCount').hidden = !running;
+  $('splitCount').textContent = running;
+  if (!d) { $('splitCards').innerHTML = splitState.error ? `<div class="empty"><h2>${t('Couldn’t look for the card')}</h2><p>${esc(splitState.error)}</p></div>` : ''; return; }
+  if (document.activeElement !== $('splitDest')) $('splitDest').value = d.dest;
+  $('splitDestPick').hidden = !d.canChoose;
+  $('splitSrcPick').hidden = !d.canChoose;
+  $('splitFree').textContent = d.free != null ? t('{n} GB free on this disk.', { n: GB(d.free) }) : '';
+  renderSplitJob();
+  if (!d.sources.length) {
+    $('splitCards').innerHTML = `<div class="empty"><h2>${t('No WING-LIVE card in this computer')}</h2><p>${t('Put the SD card in the card reader (it shows up here by itself), or add a folder with the files copied from the card.')}</p></div>`;
+    return;
+  }
+  // Don't redraw an open names list while someone is typing in it.
+  if ($('splitCards').contains(document.activeElement) && document.activeElement.matches('input')) return;
+  $('splitCards').innerHTML = d.sources.map((c) => {
+    const card = c.kind === 'card';
+    const button = card
+      ? (d.canEject ? `<button class="btn" type="button" data-eject="${esc(c.path)}" ${c.busy ? 'disabled' : ''}>${t('Eject')}</button>` : '')
+      : `<button class="btn" type="button" data-unsource="${esc(c.path)}" ${c.busy ? 'disabled' : ''}>${t('Remove from the list')}</button>`;
+    const empty = c.missing ? t('This folder isn’t there any more (moved, renamed, or on a disk that’s not connected).')
+      : t(card ? 'No recordings on this card.' : 'No recordings in this folder.');
+    return `<article class="card split-card">
+      <header class="card-head"><h3>${card ? t('Card “{name}”', { name: esc(c.name) }) : t('Folder “{name}”', { name: esc(c.name) })}</h3><span class="card-n">${esc(c.path)}</span>${button}</header>
+      ${!card ? `<p class="hint">${t('Files already on this computer: they are split where they are, without copying.')}</p>` : ''}
+      ${c.sessions.length ? c.sessions.map((x) => sessionHtml(c, x)).join('') : `<p class="hint">${empty}</p>`}
+    </article>`;
+  }).join('');
+}
+
+function sessionHtml(c, x) {
+  const key = sessionKey(c.path, x.id);
+  if (x.error) return `<div class="split-session"><div class="split-line"><b class="num">${esc(x.id)}</b> <span class="chip warn">${esc(x.error)}</span></div></div>`;
+  const open = splitState.open === key;
+  const facts = [hms(x.seconds), t('{n} tracks, {rate} kHz', { n: x.channels, rate: x.rate / 1000 }), sizeText(x.bytes), ...(x.markers ? [tn(x.markers, '1 marker', '{n} markers')] : [])];
+  const status = x.queued ? `<span class="chip out">${t('In the queue')}</span>`
+    : x.done ? `<span class="chip ok" title="${esc(x.done)}">${t('Already split')}</span>` : '';
+  return `<div class="split-session ${open ? 'open' : ''}">
+    <div class="split-line">
+      <div class="split-when"><b>${esc(consoleTime(x.start) || x.id)}</b><span class="hint inline">${facts.map(esc).join(' · ')}</span></div>
+      ${status}
+      <span class="spacer"></span>
+      <span class="hint inline">${esc(aboutMin(splitEstimate(x)))}</span>
+      <button class="btn ${open ? '' : 'primary'}" type="button" data-open="${esc(key)}" ${x.queued ? 'disabled' : ''}>${t(open ? 'Close' : x.done ? 'Split again…' : 'Split…')}</button>
+    </div>
+    ${x.done ? `<p class="hint">${t('Saved in {path}', { path: `<code>${esc(x.done)}</code>` })}</p>` : ''}
+    ${open ? namesHtml(c, x, key) : ''}
+  </div>`;
+}
+
+function namesHtml(c, x, key) {
+  const n = splitState.names[key];
+  if (!n) return `<p class="hint">${t('Reading the track names…')}</p>`;
+  if (n.error) return `<p class="hint">${esc(n.error)}</p>`;
+  const from = {
+    recording: t('Names from when this recording started ({when}).', { when: when(n.at) }),
+    desk: t('Patchbook didn’t note the names when this was recorded, so these are the desk’s names now. If inputs moved since then, fix them here.'),
+    lastKnown: t('The desk isn’t reachable, so these are the names it had the last time Patchbook read it ({when}). If inputs moved since then, fix them here.', { when: n.at ? when(n.at) : '' }),
+    none: t('The desk isn’t reachable and Patchbook has no names for this recording: type them, or leave them blank (files are then just numbered).'),
+  }[n.from];
+  const chosen = n.tracks.filter((tr) => tr.include).length;
+  return `<div class="split-names">
+    <p class="hint">${esc(from)} ${t('Tracks switched off on the desk are left out; tick one to keep it anyway.')}</p>
+    <div class="split-grid">${n.tracks.map((tr) => `<label class="split-track ${tr.include ? '' : 'skip'}">
+      <input type="checkbox" data-inc="${tr.track}" ${tr.include ? 'checked' : ''}>
+      <span class="num">${String(tr.track).padStart(2, '0')}</span>
+      <input class="cell-input" data-name="${tr.track}" value="${esc(tr.name)}" maxlength="40" placeholder="${esc(tr.off ? t('off on the desk') : t('no name'))}" aria-label="${esc(t('Track {n} name', { n: tr.track }))}">
+    </label>`).join('')}</div>
+    <div class="row split-go">
+      <button class="btn" type="button" data-all="1">${t('All tracks')}</button>
+      <button class="btn" type="button" data-all="0">${t('None')}</button>
+      <span class="spacer"></span>
+      <span class="hint inline">${t('{n} of {total} tracks', { n: chosen, total: n.tracks.length })} · ${esc(aboutMin(splitEstimate(x)))}</span>
+      <button class="btn primary" type="button" data-start="${esc(key)}" ${chosen ? '' : 'disabled'}>${t('Start')}</button>
+    </div>
+  </div>`;
+}
+
+function jobTitle(j) { return `${consoleTime(j.start) || j.id} · ${hms(j.seconds)}`; }
+
+function renderSplitJob() {
+  const job = splitState.data?.job;
+  if (!job) { $('splitJob').innerHTML = ''; return; }
+  const parts = [];
+  const cur = job.current;
+  if (cur) {
+    const pct = cur.total ? Math.min(100, (cur.done / cur.total) * 100) : 0;
+    const steps = cur.phases.map((p) => {
+      const i = cur.phases.indexOf(p), at = cur.phases.indexOf(cur.phase);
+      return `<li class="${i < at ? 'past' : i === at ? 'now' : ''}">${t(PHASE[p])}</li>`;
+    }).join('');
+    parts.push(`<article class="card split-job">
+      <header class="card-head"><h3>${esc(jobTitle(cur))}</h3><span class="card-state">${t('{n} tracks', { n: cur.tracks })}</span>
+        <button class="btn danger" type="button" data-cancel="${esc(cur.key)}">${t('Cancel')}</button></header>
+      <ol class="split-steps">${steps}</ol>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><span style="width:${pct.toFixed(1)}%"></span></div>
+      <div class="row"><span>${t(PHASE[cur.phase])}: <b class="num">${Math.floor(pct)}%</b></span><span class="spacer"></span>
+        <span>${t('Time left: {t}', { t: esc(aboutMin(cur.leftS)) })}${job.queued.length ? ` · ${t('everything: {t}', { t: esc(aboutMin(job.leftS)) })}` : ''}</span></div>
+      <p class="hint">${t('Saving in {path}', { path: `<code>${esc(cur.outDir)}</code>` })}</p>
+    </article>`);
+  }
+  if (job.queued.length) {
+    parts.push(`<ul class="rec-warnings">${job.queued.map((q) => `<li class="info">${t('Waiting')}: ${esc(jobTitle(q))} · ${esc(aboutMin(q.leftS))}
+      <button class="btn" type="button" data-cancel="${esc(q.key)}">${t('Remove')}</button></li>`).join('')}</ul>`);
+  }
+  for (const f of job.finished.slice(0, 3)) parts.push(finishedHtml(f));
+  $('splitJob').innerHTML = parts.join('');
+}
+
+function finishedHtml(f) {
+  if (f.status === 'cancelled') return `<div class="diff-box"><b>${esc(jobTitle(f))}</b>: ${t('cancelled. Nothing was kept.')}</div>`;
+  if (f.status === 'failed') return `<ul class="rec-warnings"><li class="warn"><b>${esc(jobTitle(f))}</b>: ${t('the split failed and nothing was kept.')} ${esc(f.error ?? '')}</li></ul>`;
+  const r = f.result;
+  const silent = r.tracks.filter((x) => x.peakDb == null || x.peakDb < -80);
+  const hot = r.tracks.filter((x) => x.peakDb != null && x.peakDb > -1);
+  const list = (xs) => xs.map((x) => esc(x.file.replace(/\.wav$/i, ''))).join(', ');
+  return `<div class="diff-box split-done">
+    <h3>${t('Done')}: ${esc(jobTitle(f))}</h3>
+    <ul>
+      <li>${t('{n} tracks in {path}', { n: r.tracks.length, path: `<code>${esc(f.outDir)}</code>` })} (${r.bits} bits${r.verified ? `, ${t('copy checked byte by byte')}` : ''}). ${t('Took {t}.', { t: esc(aboutMin(f.tookS)) })}</li>
+      ${silent.length ? `<li>${t('Silent the whole time: {list}.', { list: list(silent) })}</li>` : ''}
+      ${hot.length ? `<li class="warn-text">${t('Close to clipping (over −1 dBFS): {list}. Lower the gain on the S32 for these.', { list: list(hot) })}</li>` : ''}
+      <li>${t(r.copied ? 'The original files from the card are in the “original” folder, and info.txt lists the peak of each track.' : 'info.txt lists the peak of each track.')}</li>
+    </ul>
+  </div>`;
+}
+
+$('splitVerify').addEventListener('change', renderSplit);
+async function addSource(body, btn) {
+  btn.disabled = true;
+  try {
+    const res = await api('POST', body ? '/api/split/sources' : '/api/split/choose-source', body ?? undefined);
+    if (!res.cancelled) { $('splitSrc').value = ''; toast(t('Folder added.'), true); await loadSplit(); }
+  } catch (err) { toast(err.message); }
+  btn.disabled = false;
+}
+$('splitSrcPick').addEventListener('click', () => addSource(null, $('splitSrcPick')));
+$('splitSrcAdd').addEventListener('click', () => addSource({ add: $('splitSrc').value }, $('splitSrcAdd')));
+$('splitSrc').addEventListener('keydown', (e) => { if (e.key === 'Enter') addSource({ add: $('splitSrc').value }, $('splitSrcAdd')); });
+
+$('splitDestPick').addEventListener('click', async () => {
+  const b = $('splitDestPick');
+  b.disabled = true;
+  try {
+    const res = await api('POST', '/api/split/choose-dest');
+    if (!res.cancelled) {
+      Object.assign(splitState.data, { dest: res.dest, free: res.free });
+      $('splitDest').value = res.dest;
+      toast(t('Tracks will be saved in {path}.', { path: res.dest }), true);
+      renderSplit();
+    }
+  } catch (err) { toast(err.message); }
+  b.disabled = false;
+});
+$('splitDestSave').addEventListener('click', async () => {
+  try {
+    const res = await api('POST', '/api/split/dest', { dest: $('splitDest').value });
+    splitState.data.dest = res.dest; splitState.data.free = res.free;
+    toast(t('Tracks will be saved in {path}.', { path: res.dest }), true);
+    renderSplit();
+  } catch (err) { toast(err.message); }
+});
+
+$('splitJob').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-cancel]');
+  if (!b) return;
+  const cur = splitState.data?.job.current;
+  if (cur?.key === b.dataset.cancel && !await confirmDialog({ title: t('Cancel this split?'), lead: t('What was copied or split so far is deleted.'), items: [], ok: t('Yes, cancel'), warn: t('The card is not touched.') })) return;
+  try { splitState.data.job = (await api('POST', '/api/split/cancel', { key: b.dataset.cancel })).job; renderSplit(); } catch (err) { toast(err.message); }
+});
+
+$('splitCards').addEventListener('click', async (e) => {
+  const ej = e.target.closest('button[data-eject]');
+  if (ej) {
+    ej.disabled = true;
+    try { await api('POST', '/api/split/eject', { card: ej.dataset.eject }); toast(t('Card ejected. You can take it out.'), true); } catch (err) { toast(err.message); }
+    return loadSplit();
+  }
+  const un = e.target.closest('button[data-unsource]');
+  if (un) {
+    try { await api('POST', '/api/split/sources', { remove: un.dataset.unsource }); } catch (err) { toast(err.message); }
+    return loadSplit();
+  }
+  const op = e.target.closest('button[data-open]');
+  if (op) {
+    const key = op.dataset.open;
+    splitState.open = splitState.open === key ? null : key;
+    renderSplit();
+    if (splitState.open === key && !splitState.names[key]) {
+      const [card, id] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
+      try { splitState.names[key] = await api('GET', `/api/split/tracks?card=${encodeURIComponent(card)}&id=${encodeURIComponent(id)}`); }
+      catch (err) { splitState.names[key] = { error: err.message }; }
+      renderSplit();
+    }
+    return;
+  }
+  const all = e.target.closest('button[data-all]');
+  if (all && splitState.open) {
+    for (const tr of splitState.names[splitState.open]?.tracks ?? []) tr.include = all.dataset.all === '1';
+    return renderSplit();
+  }
+  const go = e.target.closest('button[data-start]');
+  if (go) {
+    const key = go.dataset.start;
+    const n = splitState.names[key];
+    const [card, id] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
+    go.disabled = true;
+    try {
+      const res = await api('POST', '/api/split', {
+        card, id, dest: $('splitDest').value, verify: $('splitVerify').checked, namesFrom: n.from, namesEdited: !!n.edited,
+        tracks: n.tracks.filter((tr) => tr.include).map((tr) => ({ track: tr.track, name: tr.name })),
+      });
+      splitState.open = null;
+      delete splitState.names[key];
+      toast(t('Started. Tracks go to {path}.', { path: res.outDir }), true);
+    } catch (err) { toast(err.message); go.disabled = false; return; }
+    loadSplit();
+  }
+});
+$('splitCards').addEventListener('change', (e) => {
+  const inc = e.target.closest('input[data-inc]');
+  const n = splitState.open && splitState.names[splitState.open];
+  if (!inc || !n) return;
+  const tr = n.tracks.find((x) => x.track === Number(inc.dataset.inc));
+  if (tr) tr.include = inc.checked;
+  inc.blur();
+  renderSplit();
+});
+$('splitCards').addEventListener('input', (e) => {
+  const inp = e.target.closest('input[data-name]');
+  const n = splitState.open && splitState.names[splitState.open];
+  if (!inp || !n) return;
+  const tr = n.tracks.find((x) => x.track === Number(inp.dataset.name));
+  if (tr) { tr.name = inp.value; n.edited = true; }
+});
+
 // ---- saved patches --------------------------------------------------------
 let openSavedId = null;
 
@@ -1105,6 +1371,12 @@ function connect() {
   es.addEventListener('plan', (e) => {
     state.plan = JSON.parse(e.data);
     if (!planState.pending) { planState.slots = null; planState.undo = []; if (visibleView() === 'plan') renderPlan(); }
+  });
+  es.addEventListener('split', (e) => {
+    if (!splitState.data) return loadSplit();
+    splitState.data.job = JSON.parse(e.data);
+    // A split ended: read the card again so its recordings show "Already split".
+    if (splitState.data.job.finished.length !== splitState.finishedSeen) loadSplit(); else renderSplit();
   });
   es.addEventListener('status', (e) => { state.status = JSON.parse(e.data); renderStatus(); renderSettings(); renderFixes(); renderRecording(); });
   es.addEventListener('note', (e) => {
