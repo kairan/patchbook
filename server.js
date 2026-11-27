@@ -18,6 +18,7 @@ import { mixModel, withLive } from './public/mix.js';
 import { normalizePlan } from './public/plan.js';
 import { findCards, listSessions, sessionDirs, readSession, defaultRoots, freeSpace, spaceNeeded, sessionFolderName, safeName } from './lib/split.js';
 import { SplitJobs, estimateSeconds, namesFromSources, matchCapture, defaultSplitDir } from './lib/split-jobs.js';
+import { JoinJobs, folderTracks, defaultSide, defaultJoinName, joinPlan, SIDES } from './lib/join.js';
 import { execFile } from 'node:child_process';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -248,6 +249,17 @@ setInterval(() => noteRecorder(), 15000);
 const splitJobs = new SplitJobs({ store, onChange: (v) => broadcast('split', v) });
 const cardRoots = () => (process.env.PATCHBOOK_CARD_ROOTS ? process.env.PATCHBOOK_CARD_ROOTS.split(path.delimiter) : defaultRoots());
 const splitDir = () => store.data.settings.splitDir || defaultSplitDir();
+const joinJobs = new JoinJobs({ onChange: (v) => broadcast('join', v), translate: translator });
+
+// Folders of split tracks that can be joined: the ones in the save folder, and the ones splits went to.
+function joinFolders() {
+  const dirs = new Set();
+  const dest = splitDir();
+  try { for (const n of fs.readdirSync(dest)) if (!n.startsWith('.') && fs.statSync(path.join(dest, n)).isDirectory()) dirs.add(path.join(dest, n)); } catch {}
+  for (const l of store.data.splitLog ?? []) if (l.outDir && fs.existsSync(l.outDir)) dirs.add(l.outDir);
+  return [...dirs].map((dir) => ({ dir, tracks: folderTracks(dir) })).filter((x) => x.tracks.length)
+    .sort((a, b) => b.dir.localeCompare(a.dir, undefined, { numeric: true }));
+}
 
 // Where split tracks may be written: a folder in this user's home, or on another disk (/Volumes,
 // /media), never on the card itself.
@@ -849,6 +861,48 @@ async function api(req, res, url) {
     const out = await new Promise((resolve) => execFile('diskutil', ['eject', card.path], { timeout: 30000 }, (err, stdout, stderr) => resolve({ err, text: `${stdout}${stderr}`.trim() })));
     if (out.err) return json(res, 500, { error: t('The computer couldn’t eject the card: {why}', { why: out.text || out.err.message }) });
     return json(res, 200, { ok: true });
+  }
+
+  // ---- Join tracks: mono WAVs from a split recording → one stereo WAV in the same folder ----
+  if (route === 'GET /api/join') {
+    return json(res, 200, {
+      folders: joinFolders().map((f) => ({
+        dir: f.dir, name: path.basename(f.dir),
+        tracks: f.tracks.map((x) => ({ file: path.basename(x.file), name: x.name, seconds: x.seconds, rate: x.rate, bits: x.bits, float: x.format === 3, side: defaultSide(x.name) })),
+      })),
+      job: joinJobs.view(),
+    });
+  }
+
+  if (route === 'POST /api/join') {
+    if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: t('Send JSON.') });
+    const body = await readBody(req);
+    if (joinJobs.current) return json(res, 409, { error: t('A join is still running. Wait for it, or cancel it first.') });
+    const folder = joinFolders().find((f) => f.dir === String(body.folder ?? ''));
+    if (!folder) return json(res, 404, { error: t('That folder isn’t there any more.') });
+    const byFile = new Map(folder.tracks.map((x) => [path.basename(x.file), x]));
+    const tracks = [];
+    for (const x of Array.isArray(body.tracks) ? body.tracks : []) {
+      const tr = byFile.get(String(x?.file ?? ''));
+      const gainDb = Number(x?.gainDb ?? 0);
+      if (!tr || !SIDES.includes(x.side) || !Number.isFinite(gainDb) || gainDb < -60 || gainDb > 20) return json(res, 400, { error: t('Check the tracks: one of them isn’t in this folder, or its side or level is off.') });
+      if (!tracks.some((y) => y.file === tr.file)) tracks.push({ ...tr, side: x.side, gainDb: Math.round(gainDb * 10) / 10 });
+    }
+    if (!tracks.length) return json(res, 400, { error: t('Choose at least one track.') });
+    if (tracks.some((x) => x.rate !== tracks[0].rate)) return json(res, 400, { error: t('These tracks have different sample rates, so they can’t go in one file.') });
+    const plan = joinPlan(tracks);
+    if (plan.bytes > 0xffffffff) return json(res, 400, { error: t('This would be over 4 GB, too big for one WAV file. Join fewer tracks or a shorter recording.') });
+    const free = freeSpace(folder.dir);
+    if (free != null && free < plan.bytes * 1.02) return json(res, 507, { error: t('Not enough room on the computer: this needs {need} GB and {free} GB are free.', { need: (plan.bytes / 1e9).toFixed(1), free: (free / 1e9).toFixed(1) }) });
+    const name = str(body.name, 80).trim() || defaultJoinName(tracks.map((x) => x.name));
+    const job = joinJobs.start({ dir: folder.dir, name, tracks: tracks.map((x) => ({ file: x.file, format: x.format, bits: x.bits, rate: x.rate, dataAt: x.dataAt, frames: x.frames, side: x.side, gainDb: x.gainDb })), lang: req.headers['x-lang'] ?? 'pt' });
+    return json(res, 200, { file: job.file, job: joinJobs.view() });
+  }
+
+  if (route === 'POST /api/join/cancel') {
+    const body = await readBody(req);
+    if (!joinJobs.cancel(String(body.key ?? ''))) return json(res, 404, { error: t('Nothing to cancel.') });
+    return json(res, 200, { job: joinJobs.view() });
   }
 
   if (route === 'GET /api/overview.md') {

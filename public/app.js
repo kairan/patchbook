@@ -62,7 +62,7 @@ for (const b of document.querySelectorAll('.tabs button')) {
     if (state) MIX_VIEWS[b.dataset.view]?.(); // pick up live changes made while the tab was hidden
     if (b.dataset.view === 'fixes' && state?.status?.online && !fixState.checkedAt) checkFixes();
     if (b.dataset.view === 'record') readRecorders(true);
-    if (b.dataset.view === 'split') loadSplit();
+    if (b.dataset.view === 'split') { loadSplit(); loadJoin(); }
   });
 }
 try { showView(localStorage.getItem('patchbook.view') || 'patch'); } catch { showView('patch'); }
@@ -980,7 +980,7 @@ async function loadSplit() {
   renderSplit();
 }
 // While the tab is open, look for a card every 4 s (it can go in or out at any time).
-setInterval(() => { if (!document.hidden && visibleView() === 'split') loadSplit(); }, 4000);
+setInterval(() => { if (!document.hidden && visibleView() === 'split') { loadSplit(); if (!joinState.data) loadJoin(); } }, 4000);
 
 function splitEstimate(x) { return $('splitVerify').checked ? x.estimateVerifyS : x.estimateS; }
 
@@ -1139,6 +1139,7 @@ $('splitDestPick').addEventListener('click', async () => {
       $('splitDest').value = res.dest;
       toast(t('Tracks will be saved in {path}.', { path: res.dest }), true);
       renderSplit();
+      loadJoin();
     }
   } catch (err) { toast(err.message); }
   b.disabled = false;
@@ -1149,6 +1150,7 @@ $('splitDestSave').addEventListener('click', async () => {
     splitState.data.dest = res.dest; splitState.data.free = res.free;
     toast(t('Tracks will be saved in {path}.', { path: res.dest }), true);
     renderSplit();
+    loadJoin();
   } catch (err) { toast(err.message); }
 });
 
@@ -1224,6 +1226,152 @@ $('splitCards').addEventListener('input', (e) => {
   if (!inp || !n) return;
   const tr = n.tracks.find((x) => x.track === Number(inp.dataset.name));
   if (tr) { tr.name = inp.value; n.edited = true; }
+});
+
+// ---- join tracks -------------------------------------------------------------
+// Tracks from a split recording put together in one stereo file (MAIN L + MAIN R, plus SUB…).
+// The server does the work (lib/join.js); this picks the folder, the tracks, their side and level.
+const joinState = { data: null, error: null, folder: null, picks: {}, names: {}, loading: false, finishedSeen: null };
+const SIDE_LABEL = { L: 'Left', R: 'Right', LR: 'Both' };
+
+async function loadJoin() {
+  if (joinState.loading) return;
+  joinState.loading = true;
+  try { joinState.data = await api('GET', '/api/join'); joinState.error = null; } catch (err) { joinState.error = err.message; }
+  joinState.loading = false;
+  joinState.finishedSeen = joinState.data?.job.finished.length ?? null;
+  renderJoin();
+}
+
+// Each folder's choices, kept while the page is open: MAIN L / MAIN R ticked to start with.
+function joinPicks(f) {
+  return (joinState.picks[f.dir] ??= Object.fromEntries(f.tracks.map((x) => [x.file, { on: /(^|\s)MAIN [LR]$/i.test(x.name.replace(/^\d+\s+/, '')), side: x.side, gainDb: 0 }])));
+}
+
+// What the server will do (same rule as lib/join.js joinPlan): exact copy, or a mix in 32-bit float.
+function joinSummary(f, picks) {
+  const on = f.tracks.filter((x) => picks[x.file]?.on).map((x) => ({ ...x, ...picks[x.file] }));
+  const side = (s) => on.filter((x) => x.side === 'LR' || x.side === s);
+  const one = (xs) => xs.length === 1 && !Number(xs[0].gainDb);
+  const exact = on.length && one(side('L')) && one(side('R')) && on.every((x) => x.bits === on[0].bits && x.float === on[0].float);
+  const name = (n) => n.replace(/^\d+\s+/, '');
+  let auto = on.map((x) => name(x.name)).join(' + ');
+  if (on.length === 2 && / L$/.test(name(on[0].name)) && / R$/.test(name(on[1].name)) && name(on[0].name).slice(0, -2) === name(on[1].name).slice(0, -2)) auto = `${name(on[0].name).slice(0, -2)} LR`;
+  return { on, exact, auto, leftEmpty: on.length && !side('L').length, rightEmpty: on.length && !side('R').length, seconds: Math.max(0, ...on.map((x) => x.seconds)) };
+}
+
+function renderJoin() {
+  renderJoinJob();
+  const d = joinState.data;
+  if (!d) { $('joinBox').innerHTML = joinState.error ? `<p class="hint">${esc(joinState.error)}</p>` : ''; return; }
+  if (!d.folders.length) { $('joinBox').innerHTML = `<p class="hint">${t('No split recordings in the save folder yet.')}</p>`; return; }
+  if ($('joinBox').contains(document.activeElement) && document.activeElement.matches('input')) return; // someone is typing
+  if (!d.folders.some((f) => f.dir === joinState.folder)) joinState.folder = d.folders[0].dir;
+  const f = d.folders.find((x) => x.dir === joinState.folder);
+  const picks = joinPicks(f);
+  const sum = joinSummary(f, picks);
+  const busy = !!d.job.current;
+  const sideSelect = (x) => `<select data-jside="${esc(x.file)}" aria-label="${esc(t('Side for {name}', { name: x.name }))}">${Object.entries(SIDE_LABEL).map(([k, v]) => `<option value="${k}" ${picks[x.file].side === k ? 'selected' : ''}>${t(v)}</option>`).join('')}</select>`;
+  $('joinBox').innerHTML = `<article class="card join-card">
+    <label class="split-title"><span>${t('Recording')}</span>
+      <select id="joinFolder">${d.folders.map((x) => `<option value="${esc(x.dir)}" ${x.dir === f.dir ? 'selected' : ''}>${esc(x.name)} · ${tn(x.tracks.length, '1 track', '{n} tracks')}</option>`).join('')}</select></label>
+    <div class="join-grid">${f.tracks.map((x) => {
+      const p = picks[x.file];
+      return `<div class="join-track ${p.on ? '' : 'skip'}">
+        <label><input type="checkbox" data-jon="${esc(x.file)}" ${p.on ? 'checked' : ''}> <span>${esc(x.name)}</span></label>
+        ${p.on ? `${sideSelect(x)}<label class="join-gain"><input class="cell-input" type="number" step="0.5" min="-60" max="20" data-jgain="${esc(x.file)}" value="${p.gainDb}" aria-label="${esc(t('Level for {name} (dB)', { name: x.name }))}"> dB</label>` : ''}
+      </div>`;
+    }).join('')}</div>
+    <label class="split-title"><span>${t('Name of the new file')}</span>
+      <input class="cell-input" id="joinName" value="${esc(joinState.names[f.dir] ?? '')}" maxlength="80" placeholder="${esc(sum.auto || t('Choose the tracks above'))}"></label>
+    <ul class="join-notes">
+      ${!sum.on.length ? `<li>${t('Tick the tracks to put in the file.')}</li>`
+        : sum.exact ? `<li>${t('Stereo file, an exact copy of the samples: nothing changes in the sound.')}</li>`
+        : `<li>${t('Stereo file mixed in 32-bit float. If the mix goes over 0 dBFS, the whole file is lowered until its peak is at −0.1 dBFS.')}</li>`}
+      ${sum.leftEmpty ? `<li class="warn-text">${t('Nothing goes to the left side: it will be silent.')}</li>` : ''}
+      ${sum.rightEmpty ? `<li class="warn-text">${t('Nothing goes to the right side: it will be silent.')}</li>` : ''}
+      <li>${t('“Both” puts the track in the left and right at the same level.')}</li>
+    </ul>
+    <div class="row split-go"><span class="spacer"></span>
+      ${sum.on.length ? `<span class="hint inline">${tn(sum.on.length, '1 track', '{n} tracks')} · ${hms(sum.seconds)}</span>` : ''}
+      <button class="btn primary" type="button" id="joinGo" ${sum.on.length && !busy ? '' : 'disabled'}>${t('Join')}</button></div>
+  </article>`;
+}
+
+function renderJoinJob() {
+  const job = joinState.data?.job;
+  if (!job) { $('joinJob').innerHTML = ''; return; }
+  const parts = [];
+  const cur = job.current;
+  if (cur) {
+    const pct = cur.total ? Math.min(100, (cur.done / cur.total) * 100) : 0;
+    parts.push(`<article class="card split-job">
+      <header class="card-head"><h3>${esc(cur.file)}</h3><span class="card-state">${esc(cur.tracks.map((x) => x.name).join(' + '))}</span>
+        <button class="btn danger" type="button" data-jcancel="${esc(cur.key)}">${t('Cancel')}</button></header>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><span style="width:${pct.toFixed(1)}%"></span></div>
+      <div class="row"><span>${t(cur.phase === 'level' ? 'Lowering the level' : 'Joining')}: <b class="num">${Math.floor(pct)}%</b></span></div>
+      <p class="hint">${t('Saving in {path}', { path: `<code>${esc(cur.dir)}</code>` })}</p>
+    </article>`);
+  }
+  for (const f of job.finished.slice(0, 3)) {
+    if (f.status === 'cancelled') parts.push(`<div class="diff-box"><b>${esc(f.file)}</b>: ${t('cancelled. Nothing was kept.')}</div>`);
+    else if (f.status === 'failed') parts.push(`<ul class="rec-warnings"><li class="warn"><b>${esc(f.file)}</b>: ${t('the join failed and nothing was kept.')} ${esc(f.error ?? '')}</li></ul>`);
+    else {
+      const r = f.result;
+      const pk = r.peakDb.map((x) => (x == null ? '−∞' : x.toLocaleString(LOCALE).replace('-', '−'))).join(' / ');
+      parts.push(`<div class="diff-box split-done">
+        <h3>${t('Done')}: ${esc(r.file)}</h3>
+        <ul>
+          <li>${t('In {path}', { path: `<code>${esc(f.dir)}</code>` })}: ${esc(f.tracks.map((x) => `${x.name} → ${t(SIDE_LABEL[x.side])}${x.gainDb ? ` (${x.gainDb > 0 ? '+' : ''}${x.gainDb} dB)` : ''}`).join(', '))}.</li>
+          <li>${r.exact ? t('Exact copy of the samples, {bits}-bit.', { bits: r.bits }) : t('Mixed, 32-bit float.')} ${t('Peak left / right: {pk} dBFS.', { pk })}</li>
+          ${r.loweredDb ? `<li class="warn-text">${t('The mix went over 0 dBFS, so the whole file was lowered by {db} dB.', { db: r.loweredDb.toLocaleString(LOCALE) })}</li>` : ''}
+        </ul>
+      </div>`);
+    }
+  }
+  $('joinJob').innerHTML = parts.join('');
+}
+
+$('joinBox').addEventListener('change', (e) => {
+  const f = joinState.data?.folders.find((x) => x.dir === joinState.folder);
+  if (e.target.id === 'joinFolder') { joinState.folder = e.target.value; e.target.blur(); return renderJoin(); }
+  if (!f) return;
+  const picks = joinPicks(f);
+  const on = e.target.closest('input[data-jon]');
+  if (on) { picks[on.dataset.jon].on = on.checked; on.blur(); return renderJoin(); }
+  const side = e.target.closest('select[data-jside]');
+  if (side) { picks[side.dataset.jside].side = side.value; side.blur(); return renderJoin(); }
+  const gain = e.target.closest('input[data-jgain]');
+  if (gain) { const v = Number(gain.value); picks[gain.dataset.jgain].gainDb = Number.isFinite(v) ? Math.max(-60, Math.min(20, v)) : 0; gain.blur(); return renderJoin(); }
+});
+$('joinBox').addEventListener('input', (e) => {
+  if (e.target.id === 'joinName' && joinState.folder) joinState.names[joinState.folder] = e.target.value;
+});
+$('joinBox').addEventListener('click', async (e) => {
+  const go = e.target.closest('#joinGo');
+  if (!go) return;
+  const f = joinState.data?.folders.find((x) => x.dir === joinState.folder);
+  if (!f) return;
+  // A level typed but not yet confirmed (no change event) still counts.
+  const typing = document.activeElement?.closest?.('input[data-jgain]');
+  if (typing) { const v = Number(typing.value); joinPicks(f)[typing.dataset.jgain].gainDb = Number.isFinite(v) ? Math.max(-60, Math.min(20, v)) : 0; }
+  const picks = joinPicks(f);
+  go.disabled = true;
+  try {
+    const res = await api('POST', '/api/join', {
+      folder: f.dir, name: joinState.names[f.dir] ?? '',
+      tracks: f.tracks.filter((x) => picks[x.file].on).map((x) => ({ file: x.file, side: picks[x.file].side, gainDb: picks[x.file].gainDb })),
+    });
+    joinState.data.job = res.job;
+    delete joinState.names[f.dir];
+    toast(t('Joining into {file}.', { file: res.file }), true);
+    renderJoin();
+  } catch (err) { toast(err.message); go.disabled = false; }
+});
+$('joinJob').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-jcancel]');
+  if (!b) return;
+  try { joinState.data.job = (await api('POST', '/api/join/cancel', { key: b.dataset.jcancel })).job; renderJoin(); } catch (err) { toast(err.message); }
 });
 
 // ---- saved patches --------------------------------------------------------
@@ -1379,7 +1527,13 @@ function connect() {
     if (!splitState.data) return loadSplit();
     splitState.data.job = JSON.parse(e.data);
     // A split ended: read the card again so its recordings show "Already split".
-    if (splitState.data.job.finished.length !== splitState.finishedSeen) loadSplit(); else renderSplit();
+    if (splitState.data.job.finished.length !== splitState.finishedSeen) { loadSplit(); loadJoin(); } else renderSplit();
+  });
+  es.addEventListener('join', (e) => {
+    if (!joinState.data) return loadJoin();
+    joinState.data.job = JSON.parse(e.data);
+    // A join ended: read the folders again (the new file is there now).
+    if (joinState.data.job.finished.length !== joinState.finishedSeen) loadJoin(); else renderJoin();
   });
   es.addEventListener('status', (e) => { state.status = JSON.parse(e.data); renderStatus(); renderSettings(); renderFixes(); renderRecording(); });
   es.addEventListener('note', (e) => {
