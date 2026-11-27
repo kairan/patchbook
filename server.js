@@ -16,7 +16,7 @@ import { fxLabel } from './public/labels.js';
 import { translator, msg } from './public/i18n.js';
 import { mixModel, withLive } from './public/mix.js';
 import { normalizePlan } from './public/plan.js';
-import { findCards, listSessions, sessionDirs, readSession, defaultRoots, freeSpace, spaceNeeded } from './lib/split.js';
+import { findCards, listSessions, sessionDirs, readSession, defaultRoots, freeSpace, spaceNeeded, sessionFolderName, safeName } from './lib/split.js';
 import { SplitJobs, estimateSeconds, namesFromSources, matchCapture, defaultSplitDir } from './lib/split-jobs.js';
 import { execFile } from 'node:child_process';
 
@@ -725,7 +725,7 @@ async function api(req, res, url) {
         busy: splitJobs.busyWith(c.path),
         sessions: c.missing ? [] : listSessions(c.path).map((x) => x.error ? { id: x.id, error: x.error } : {
           id: x.id, start: x.start, seconds: x.seconds, channels: x.channels, rate: x.rate, bits: x.bits, bytes: x.bytes,
-          pieces: x.pieces.length, markers: x.markers.length,
+          pieces: x.pieces.length, markers: x.markers.length, folder: sessionFolderName(x),
           queued: splitJobs.has(c.path, x.id),
           done: log.filter((l) => l.id === x.id && l.start === x.start && fs.existsSync(l.outDir)).map((l) => l.outDir)[0] ?? null,
           estimateS: Math.round(estimateSeconds(x.bytes, false, sp, c.kind === 'card')), estimateVerifyS: Math.round(estimateSeconds(x.bytes, true, sp, c.kind === 'card')),
@@ -773,7 +773,9 @@ async function api(req, res, url) {
     const namesFrom = ['recording', 'desk', 'lastKnown', 'none'].includes(body.namesFrom) && !body.namesEdited ? body.namesFrom : 'typed';
     store.data.settings.splitDir = dest;
     store.save();
-    const job = splitJobs.add({ card: found.card.path, session: found.session, dest, copy, verify: copy && body.verify === true, tracks, namesFrom, lang: req.headers['x-lang'] ?? 'pt' });
+    // A name for the recording (the folder the tracks go in); the automatic one when left as it was.
+    const folder = safeName(str(body.folder, 80));
+    const job = splitJobs.add({ card: found.card.path, session: found.session, folder: folder && folder !== sessionFolderName(found.session) ? folder : null, dest, copy, verify: copy && body.verify === true, tracks, namesFrom, lang: req.headers['x-lang'] ?? 'pt' });
     return json(res, 200, { key: job.key, outDir: job.outDir, job: splitJobs.view() });
   }
 

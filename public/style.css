@@ -410,3 +410,5 @@ input[type="search"] { min-width: 260px; flex: 0 1 340px; }
 .bar span { display: block; height: 100%; background: var(--accent); transition: width .4s linear; }
 .split-done code, .split-session code { overflow-wrap: anywhere; }
 .warn-text { color: #ff8a82; }
+.split-title { display: grid; gap: 4px; font-size: 14px; font-weight: 600; }
+.split-title .cell-input { font-weight: 400; max-width: 520px; }

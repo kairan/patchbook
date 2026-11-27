@@ -613,6 +613,8 @@ export const PT = {
   "Folder “{name}”": "Pasta “{name}”",
   "Files already on this computer: they are split where they are, without copying.": "Arquivos que já estão neste computador: são separados ali mesmo, sem copiar.",
   "info.txt lists the peak of each track.": "O info.txt lista o pico de cada pista.",
+  "Name of this recording (the folder the tracks go in)": "Nome desta gravação (a pasta onde as pistas vão ficar)",
+  "Name of this recording": "Nome desta gravação",
   "Folder added.": "Pasta adicionada.",
   "That folder doesn’t exist.": "Essa pasta não existe.",
   "No WING-LIVE recordings in that folder. Choose the folder with the files copied from the card (X_LIVE, or the recording folders inside it).": "Nenhuma gravação do WING-LIVE nessa pasta. Escolha a pasta com os arquivos copiados do cartão (X_LIVE, ou as pastas das gravações dentro dela).",

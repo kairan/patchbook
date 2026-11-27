@@ -1049,6 +1049,8 @@ function namesHtml(c, x, key) {
   }[n.from];
   const chosen = n.tracks.filter((tr) => tr.include).length;
   return `<div class="split-names">
+    <label class="split-title"><span>${t('Name of this recording (the folder the tracks go in)')}</span>
+      <input class="cell-input" data-folder value="${esc(n.folder ?? x.folder)}" maxlength="80" placeholder="${esc(x.folder)}" aria-label="${esc(t('Name of this recording'))}"></label>
     <p class="hint">${esc(from)} ${t('Tracks switched off on the desk are left out; tick one to keep it anyway.')}</p>
     <div class="split-grid">${n.tracks.map((tr) => `<label class="split-track ${tr.include ? '' : 'skip'}">
       <input type="checkbox" data-inc="${tr.track}" ${tr.include ? 'checked' : ''}>
@@ -1065,7 +1067,7 @@ function namesHtml(c, x, key) {
   </div>`;
 }
 
-function jobTitle(j) { return `${consoleTime(j.start) || j.id} · ${hms(j.seconds)}`; }
+function jobTitle(j) { return `${j.name ? `${j.name} · ` : ''}${consoleTime(j.start) || j.id} · ${hms(j.seconds)}`; }
 
 function renderSplitJob() {
   const job = splitState.data?.job;
@@ -1196,7 +1198,7 @@ $('splitCards').addEventListener('click', async (e) => {
     go.disabled = true;
     try {
       const res = await api('POST', '/api/split', {
-        card, id, dest: $('splitDest').value, verify: $('splitVerify').checked, namesFrom: n.from, namesEdited: !!n.edited,
+        card, id, dest: $('splitDest').value, verify: $('splitVerify').checked, namesFrom: n.from, namesEdited: !!n.edited, folder: n.folder ?? '',
         tracks: n.tracks.filter((tr) => tr.include).map((tr) => ({ track: tr.track, name: tr.name })),
       });
       splitState.open = null;
@@ -1216,8 +1218,9 @@ $('splitCards').addEventListener('change', (e) => {
   renderSplit();
 });
 $('splitCards').addEventListener('input', (e) => {
-  const inp = e.target.closest('input[data-name]');
   const n = splitState.open && splitState.names[splitState.open];
+  if (n && e.target.matches('input[data-folder]')) { n.folder = e.target.value; return; }
+  const inp = e.target.closest('input[data-name]');
   if (!inp || !n) return;
   const tr = n.tracks.find((x) => x.track === Number(inp.dataset.name));
   if (tr) { tr.name = inp.value; n.edited = true; }
