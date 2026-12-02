@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const desktop = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repo = path.join(desktop, '..', '..');
 const core = path.join(desktop, 'core');
-const PACKAGES = ['i18n', 'model', 'shared', 'split'];
+const PACKAGES = ['i18n', 'model', 'shared', 'split', 'wing'];
 const dirs = ['apps/web/src', ...PACKAGES.map((p) => `packages/${p}/src`)];
 
 fs.rmSync(core, { recursive: true, force: true });

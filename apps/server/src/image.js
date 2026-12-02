@@ -3,7 +3,7 @@
 // Taking an image only reads from the console.
 import { syncAddresses } from '#wing/patch.js';
 import { checkAddresses } from './fixes.js';
-import { recorderAddresses } from './recorder.js';
+import { recorderAddresses } from '#wing/recorder.js';
 
 export async function readImage(wing, snap, concurrency = 32) {
   const addrs = [...new Set([...syncAddresses(snap), ...checkAddresses(snap), ...recorderAddresses()])];

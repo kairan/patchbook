@@ -24,10 +24,10 @@ So a module in `packages/model` runs unchanged on both sides, and the server's o
 ## Two servers, one Split service
 
 - **The full app:** [`apps/server/src/main.js`](../../apps/server/src/main.js) owns the console connection and every console route. It listens on every address, so phones can open it.
-  - What the server's parts share is one `ctx` object: the store, the WING client, `broadcast`, and what [`console.js`](../../apps/server/src/console.js) and [`recordings.js`](../../apps/server/src/recordings.js) add (status, live values, `sync`…).
+  - What the server's parts share is one `ctx` object: the store, the WING client, `broadcast`, and what [`console.js`](../../apps/server/src/console.js) and [`names.js`](../../packages/split/src/names.js) add (status, live values, `sync`, the track names…).
   - Each file in `routes/` is a function `(ctx, route, req, res, url, t)` that answers its own URLs and returns `false` for the others. `main.js` asks each one in turn.
 - **The Split routes:** they live in [`packages/split/src/service.js`](../../packages/split/src/service.js), as one `handle(route, …)` that returns `false` for routes that aren't its own. The full app passes its routes through it.
-- **The Split app's server:** [`packages/split/src/server.js`](../../packages/split/src/server.js) serves only that service and `split.html`. It runs with no console. It listens on 127.0.0.1 only, refuses any `Host` header that isn't its own (against DNS rebinding), and refuses changes from another `Origin`.
+- **The Split app's server:** [`packages/split/src/server.js`](../../packages/split/src/server.js) serves only that service and `split.html`. A WING is optional: [`desk.js`](../../packages/split/src/desk.js) connects to one, read-only, only for the track names. It listens on 127.0.0.1 only, refuses any `Host` header that isn't its own (against DNS rebinding), and refuses changes from another `Origin`.
 
 ## The desktop app is staged from the same files
 

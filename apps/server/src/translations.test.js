@@ -4,7 +4,7 @@ import { translator, msg, showMsg } from '#i18n/i18n.js';
 import { readConsole, diffSnapshots } from '#wing/patch.js';
 import { fakeConsole } from '#wing/fake-wing.js';
 import { checkConsole, storedText } from './fixes.js';
-import { readRecorder, recorderModel } from './recorder.js';
+import { readRecorder, recorderModel } from '#wing/recorder.js';
 
 let fake, wing, sim;
 before(async () => { sim = await fakeConsole(); ({ fake, wing } = sim); });

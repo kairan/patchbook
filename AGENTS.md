@@ -29,13 +29,13 @@ The computer running Patchbook must be on the same network as the WING. If the o
 
 | Folder | What it is |
 | --- | --- |
-| `apps/server` | The Patchbook server. `src/main.js` starts it (mode, data file, HTTP). `console.js`: the connection to the WING, live changes and sync. `recordings.js`: track names noted while the WING records. `routes/`: one file per feature with its URLs (console and settings, notes, saved, plan, fixes, recorder). The feature logic sits next to them: `fixes.js`, `recorder.js`, `image.js` (offline copies), `export.js` (CSV and overview), `state.js` (what the page gets). `split-app.js` runs Split tracks alone, for a browser. |
+| `apps/server` | The Patchbook server. `src/main.js` starts it (mode, data file, HTTP). `console.js`: the connection to the WING, live changes and sync. `routes/`: one file per feature with its URLs (console and settings, notes, saved, plan, fixes, recorder). The feature logic sits next to them: `fixes.js`, `recorder.js` (the recorder buttons), `image.js` (offline copies), `export.js` (CSV and overview), `state.js` (what the page gets). `split-app.js` runs Split tracks alone, for a browser. |
 | `apps/web` | The pages, with no build step. `index.html` + `app.js` is the full Patchbook: `app.js` has the header, the tab switching and the live updates, and `tabs/` has one file per tab. `split.html` + `split-main.js` is the Split tracks app, which shows `tabs/split.js` alone. `page.js` is what every page needs (language, `api`, toast, confirm dialog); `store.js` is the page's copy of the server state. |
 | `apps/desktop` | Patchbook Split: Electron around the Split server and page. See its [README](apps/desktop/README.md). |
-| `packages/wing` | Talking to the WING: the OSC codec, the client and network discovery (`wing.js`), reading the console into a snapshot and diffing snapshots (`patch.js`), and the simulator (`fake-wing.js`). |
+| `packages/wing` | Talking to the WING: the OSC codec, the client and network discovery (`wing.js`), reading the console into a snapshot and diffing snapshots (`patch.js`), reading the recorders (`recorder.js`), and the simulator (`fake-wing.js`). Read-only: the code that writes to the console stays in `apps/server`. |
 | `packages/model` | Pure functions on a snapshot, used by both the server and the pages: labels, who feeds what (`mix.js`), the re-patch plan (`plan.js`). |
 | `packages/i18n` | `t()`, stored messages (`msg`, `msgError`) and the Portuguese text (`pt.js`). Used by the server and the pages. |
-| `packages/split` | Split tracks and Join tracks: reading cards, the worker threads, the HTTP routes (`service.js`), and the Split app's own server (`server.js`). |
+| `packages/split` | Split tracks and Join tracks: reading cards, the worker threads, the HTTP routes (`service.js`), track names from the WING (`names.js`), and the Split app's own server (`server.js`) with its optional, read-only WING connection (`desk.js`). |
 | `packages/shared` | Small Node helpers: HTTP (`http.js`) and the JSON store (`store.js`). |
 | `scripts` | Repo checks (`layout.test.js`). |
 

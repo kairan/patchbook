@@ -1,7 +1,7 @@
 // The Split tracks queue: one recording at a time goes through ./split.js in a worker thread
 // (copy off the card → optional byte-by-byte check → one WAV per track), with progress and a time
 // estimate for the page. Also works out track names: the ones Patchbook noted when the recording
-// started (see noteRecorder in apps/server/src/recordings.js), else the console's names now.
+// started (see noteRecorder in ./names.js), else the console's names now.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

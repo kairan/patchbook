@@ -1,9 +1,11 @@
 // The Split tracks app's own little server: only Split tracks and Join tracks (./service.js), on this
-// computer only (127.0.0.1), with no console. The desktop app (apps/desktop) starts it and shows it
-// in its window; `npm run split` (apps/server/src/split-app.js) runs it for a browser instead.
+// computer only (127.0.0.1). A WING on the network is optional: when there is one, the track names
+// are read from it (./desk.js, read-only). The desktop app (apps/desktop) starts this server and shows
+// it in its window; `npm run split` (apps/server/src/split-app.js) runs it for a browser instead.
 import http from 'node:http';
 import { Store } from '#shared/store.js';
 import { createSplitService } from './service.js';
+import { createDesk } from './desk.js';
 import { json, sameOrigin, serveWeb } from '#shared/http.js';
 import { translator } from '#i18n/i18n.js';
 
@@ -13,18 +15,18 @@ import { translator } from '#i18n/i18n.js';
  * @param {string} o.dataFile  where the app keeps its settings and split log (JSON)
  * @param {number} [o.port]  0 = any free port
  * @param {((start, prompt) => Promise<{path}|{cancelled}|{error}>)|null} [o.chooseFolder]  the system's folder window
+ * @param {boolean} [o.searchWing]  look for a WING on the network by itself (off in tests)
  * @returns {Promise<{ url: string, service, close: () => Promise<void> }>}
  */
-export async function startSplitServer({ root, dataFile, port = 0, chooseFolder = null }) {
+export async function startSplitServer({ root, dataFile, port = 0, chooseFolder = null, searchWing = true }) {
   const store = new Store(dataFile);
   const clients = new Set();
   const broadcast = (event, data) => {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of clients) res.write(payload);
   };
-  // No console here: the page asks for the names (or leaves the files numbered).
-  const names = async () => ({ from: 'none', at: null, tracks: [] });
-  const service = createSplitService({ store, broadcast, names, chooseFolder, canChoose: () => true, standalone: true });
+  const desk = await createDesk({ store, broadcast, search: searchWing });
+  const service = createSplitService({ store, broadcast, names: desk.splitNames, chooseFolder, canChoose: () => true, standalone: true });
 
   let origin = '';
   let hosts = [];
@@ -45,7 +47,9 @@ export async function startSplitServer({ root, dataFile, port = 0, chooseFolder 
         return;
       }
       if (url.pathname.startsWith('/api/')) {
-        if (await service.handle(`${req.method} ${url.pathname}`, req, res, url, t) === false) json(res, 404, { error: 'Not found' });
+        const route = `${req.method} ${url.pathname}`;
+        if (await desk.handle(route, req, res, url, t) !== false) return;
+        if (await service.handle(route, req, res, url, t) === false) json(res, 404, { error: 'Not found' });
         return;
       }
       await serveWeb(res, url, root, 'split.html');
@@ -64,6 +68,7 @@ export async function startSplitServer({ root, dataFile, port = 0, chooseFolder 
     url: origin,
     service,
     close: () => new Promise((resolve) => {
+      desk.close();
       for (const res of clients) res.end();
       server.close(() => resolve());
     }),

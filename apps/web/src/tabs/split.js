@@ -5,6 +5,7 @@ import { t, tn, $, esc, when, toast, api, confirmDialog, LOCALE } from '../page.
 /** The fixed part of the section: where to read from, where to save, and the boxes the lists go in. */
 function skeleton(t) {
   return `<p class="hint">${t('Put the WING-LIVE SD card in this computer’s card reader, or add a folder where you already copied the card’s files. Patchbook splits each recording into one WAV file per track, named after what fed each track. From a card it first copies the recording to the folder below. It only reads the card and the source folders: it never deletes or formats anything (clear the card on the WING).')}</p>
+    <div id="splitWing"></div>
     <div class="card split-settings">
       <label class="split-dest" for="splitSrc"><span>${t('Read from')}</span></label>
       <p class="hint">${t('A WING-LIVE card in the card reader shows up by itself. To use files already on this computer, add the folder they’re in (the copied X_LIVE folder, or the recording folders).')}</p>
@@ -27,7 +28,7 @@ function skeleton(t) {
 /**
  * Draws Split tracks and Join tracks into `root` and keeps them up to date.
  * isVisible: () => is the section on screen.
- * Returns { load, onSplit, onJoin }: read everything again, and the server's progress events.
+ * Returns { load, onSplit, onJoin, onWing }: read everything again, and the server's events.
  */
 export function initSplit(root, { isVisible }) {
   root.innerHTML = skeleton(t);
@@ -50,11 +51,22 @@ export function initSplit(root, { isVisible }) {
     splitState.loading = true;
     try { splitState.data = await api('GET', '/api/split'); splitState.error = null; } catch (err) { splitState.error = err.message; }
     splitState.loading = false;
+    if (splitState.data?.standalone && !wingState.shown) showWing();
     splitState.finishedSeen = splitState.data?.job.finished.length ?? null;
     renderSplit();
   }
   // While the tab is open, look for a card every 4 s (it can go in or out at any time).
   setInterval(() => { if (!document.hidden && isVisible()) { loadSplit(); if (!joinState.data) loadJoin(); } }, 4000);
+
+  async function readNames(key) {
+    const [card, id] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
+    let n;
+    try { n = await api('GET', `/api/split/tracks?card=${encodeURIComponent(card)}&id=${encodeURIComponent(id)}`); }
+    catch (err) { n = { error: err.message }; }
+    if (splitState.names[key]?.edited) return; // typed in while it was read: keep theirs
+    splitState.names[key] = n;
+    renderSplit();
+  }
 
   function splitEstimate(x) { return $('splitVerify').checked ? x.estimateVerifyS : x.estimateS; }
 
@@ -118,7 +130,7 @@ export function initSplit(root, { isVisible }) {
       recording: t('Names from when this recording started ({when}).', { when: when(n.at) }),
       desk: t('Patchbook didn’t note the names when this was recorded, so these are the desk’s names now. If inputs moved since then, fix them here.'),
       lastKnown: t('The desk isn’t reachable, so these are the names it had the last time Patchbook read it ({when}). If inputs moved since then, fix them here.', { when: n.at ? when(n.at) : '' }),
-      none: splitState.data?.standalone ? t('Type the track names, or leave them blank (files are then just numbered).')
+      none: splitState.data?.standalone ? t('No names for this recording: connect the WING above to use its names, or type them here (or leave them blank: files are then just numbered).')
         : t('The desk isn’t reachable and Patchbook has no names for this recording: type them, or leave them blank (files are then just numbered).'),
     }[n.from];
     const chosen = n.tracks.filter((tr) => tr.include).length;
@@ -253,12 +265,7 @@ export function initSplit(root, { isVisible }) {
       const key = op.dataset.open;
       splitState.open = splitState.open === key ? null : key;
       renderSplit();
-      if (splitState.open === key && !splitState.names[key]) {
-        const [card, id] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
-        try { splitState.names[key] = await api('GET', `/api/split/tracks?card=${encodeURIComponent(card)}&id=${encodeURIComponent(id)}`); }
-        catch (err) { splitState.names[key] = { error: err.message }; }
-        renderSplit();
-      }
+      if (splitState.open === key && !splitState.names[key]) await readNames(key);
       return;
     }
     const all = e.target.closest('button[data-all]');
@@ -448,8 +455,63 @@ export function initSplit(root, { isVisible }) {
     try { joinState.data.job = (await api('POST', '/api/join/cancel', { key: b.dataset.jcancel })).job; renderJoin(); } catch (err) { toast(err.message); }
   });
 
+  // ---- the WING (Split tracks app only) ---------------------------------------
+  // Optional: with a WING on the network, the track names come from it (read-only). Patchbook itself
+  // has its own connection to the console, so its Split tracks tab doesn't show this.
+  const wingState = { shown: false, data: null };
+  function showWing() {
+    wingState.shown = true;
+    $('splitWing').innerHTML = `<div class="card split-settings">
+      <label class="split-dest" for="splitWingIp"><span>${t('The WING (optional): track names')}</span></label>
+      <p class="hint" id="splitWingStatus"></p>
+      <div class="row"><input id="splitWingIp" autocomplete="off" spellcheck="false" inputmode="decimal" placeholder="192.168.1.50"><button class="btn" type="button" id="splitWingUse">${t('Use this IP')}</button><button class="btn" type="button" id="splitWingFind">${t('Find on network')}</button></div>
+    </div>`;
+    const use = async () => {
+      const b = $('splitWingUse');
+      b.disabled = true;
+      try {
+        const w = await api('POST', '/api/split/wing', { ip: $('splitWingIp').value });
+        renderWing(w);
+        if (w.ip) toast(w.online ? t('Connected to {name}.', { name: w.name }) : t('Saved, but the WING is not answering at that address.'), w.online);
+      } catch (err) { toast(err.message); }
+      b.disabled = false;
+    };
+    $('splitWingUse').addEventListener('click', use);
+    $('splitWingIp').addEventListener('keydown', (e) => { if (e.key === 'Enter') use(); });
+    $('splitWingFind').addEventListener('click', async () => {
+      const b = $('splitWingFind');
+      b.disabled = true;
+      b.textContent = t('Searching…');
+      try {
+        const w = await api('POST', '/api/split/wing/find');
+        renderWing(w);
+        if (!w.found.length) toast(t('No WING answered. Check the network cable or Wi-Fi, and that the console is on. You can also type the IP from the console’s Setup → Remote screen.'));
+        else if (w.found.length > 1) toast(t('More than one WING answered: {list}. Type the IP of the one to use.', { list: w.found.map((f) => `${f.name} (${f.ip})`).join(', ') }));
+        else toast(w.online ? t('Connected to {name}.', { name: w.name }) : t('Saved, but the WING is not answering at that address.'), w.online);
+      } catch (err) { toast(err.message); }
+      b.disabled = false;
+      b.textContent = t('Find on network');
+    });
+    api('GET', '/api/split/wing').then(renderWing, () => {});
+  }
+
+  function renderWing(w) {
+    const before = wingState.data;
+    wingState.data = w;
+    // The WING just answered (or it's another one): the open recording's names may come from it now.
+    const n = splitState.open && splitState.names[splitState.open];
+    if (w.online && (!before?.online || before.ip !== w.ip || before.name !== w.name) && n && !n.edited && n.from !== 'recording') readNames(splitState.open);
+    if (!wingState.shown) return;
+    if (document.activeElement !== $('splitWingIp')) $('splitWingIp').value = w.ip;
+    $('splitWingStatus').textContent = w.online
+      ? t('Connected to {name} ({ip}). The track names come from the console, and are noted when a card starts recording while this app is open. Patchbook only reads from the console.', { name: w.name, ip: w.ip })
+      : w.ip ? t('No WING answers at {ip}. Check that this computer is on the console’s network. Until then, type the track names.', { ip: w.ip })
+        : t('With this computer on the WING’s network, the track names come from the console. Patchbook only reads from it: it never changes anything on the desk.');
+  }
+
   return {
     load() { loadSplit(); loadJoin(); },
+    onWing(w) { renderWing(w); },
     onSplit(job) {
       if (!splitState.data) return loadSplit();
       splitState.data.job = job;

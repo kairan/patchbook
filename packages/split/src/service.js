@@ -18,17 +18,49 @@ const DISKS = ['/Volumes/', '/media/', '/run/media/', '/mnt/'];
 /** Is `dir` inside `parent` (or the same folder)? Works with Windows drive letters and case. */
 export function isInside(dir, parent) {
   const rel = path.relative(parent, dir);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
+
+const WINDOWS_SYSTEM = () => [
+  process.env.SystemRoot ?? 'C:\\Windows', process.env.ProgramFiles ?? 'C:\\Program Files',
+  process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', process.env.ProgramData ?? 'C:\\ProgramData',
+];
 
 /**
  * Folders Split tracks may use: on a Mac or Linux, the user's home or another disk; on Windows,
  * any drive. Never the system's own folders.
  */
 export function onThisComputer(dir) {
-  if (process.platform === 'win32') return /^[a-z]:\\/i.test(dir) || dir.startsWith('\\\\');
+  if (process.platform === 'win32') {
+    return (/^[a-z]:\\/i.test(dir) || dir.startsWith('\\\\')) && !WINDOWS_SYSTEM().some((x) => isInside(dir, x));
+  }
   const home = os.homedir();
   return isInside(dir, home) || DISKS.some((x) => dir.startsWith(x));
+}
+
+/** The nearest part of `dir` that exists (a folder about to be made doesn't yet). */
+function existingPart(dir) {
+  let d = dir;
+  while (!fs.existsSync(d)) { const up = path.dirname(d); if (up === d) return null; d = up; }
+  return d;
+}
+
+/**
+ * Would writing into `dir` write on `card`? Not just by the path as typed: a link into the card,
+ * another spelling (case or accents on a Mac, \\?\E:\ or \\localhost\E$ on Windows) lands there too.
+ * So: the real path the system resolves, and the disk itself.
+ */
+export function onCard(dir, card) {
+  if (isInside(dir, card)) return true;
+  const at = existingPart(dir);
+  if (!at) return false;
+  try {
+    if (isInside(fs.realpathSync.native(at), fs.realpathSync.native(card))) return true;
+    // A card is a whole disk (its folder is the disk's top): anywhere on that disk is on the card.
+    const cardDisk = fs.statSync(card).dev;
+    const top = path.dirname(card) === card || fs.statSync(path.dirname(card)).dev !== cardDisk;
+    return top && fs.statSync(at).dev === cardDisk;
+  } catch { return false; }
 }
 
 /**
@@ -61,7 +93,7 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
     if (!dest || !path.isAbsolute(dest)) return 'Type the full path of a folder on this computer, like {example}.';
     const d = path.resolve(dest);
     if (!onThisComputer(d)) return 'Choose a folder inside your home folder ({home}) or on another disk.';
-    if (cards.some((c) => isInside(d, c.path))) return 'That folder is on the card itself. Choose one on the computer.';
+    if (cards.some((c) => onCard(d, c.path))) return 'That folder is on the card itself. Choose one on the computer.';
     try { if (fs.existsSync(d) && !fs.statSync(d).isDirectory()) return 'That is a file, not a folder.'; } catch {}
     return null;
   }

@@ -11,3 +11,4 @@ split.load();
 const es = new EventSource('/api/events');
 es.addEventListener('split', (e) => split.onSplit(JSON.parse(e.data)));
 es.addEventListener('join', (e) => split.onJoin(JSON.parse(e.data)));
+es.addEventListener('wing', (e) => split.onWing(JSON.parse(e.data)));

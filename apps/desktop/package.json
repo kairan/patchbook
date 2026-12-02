@@ -39,7 +39,10 @@
         "dmg"
       ],
       "category": "public.app-category.music",
-      "identity": "-"
+      "identity": "-",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Patchbook Split reads the track names from a WING console on your network. It never changes anything on the console."
+      }
     },
     "win": {
       "target": [

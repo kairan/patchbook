@@ -11,10 +11,10 @@ import { WingClient } from '#wing/wing.js';
 import { Store } from '#shared/store.js';
 import { translator } from '#i18n/i18n.js';
 import { createSplitService } from '#split/service.js';
+import { createTrackNames } from '#split/names.js';
 import { macChooseFolder } from '#split/os-tools.js';
 import { json, sameOrigin, serveWeb } from '#shared/http.js';
 import { startConsole } from './console.js';
-import { startRecordingWatch } from './recordings.js';
 import { consoleRoutes } from './routes/console.js';
 import { notesRoutes } from './routes/notes.js';
 import { savedRoutes } from './routes/saved.js';
@@ -63,7 +63,7 @@ if (DEMO || OFFLINE) {
   store.save();
 }
 
-// What every part of the server shares. startConsole and startRecordingWatch add their parts.
+// What every part of the server shares. startConsole and createTrackNames add their parts.
 const clients = new Set(); // pages listening on /api/events
 const ctx = {
   store, wing, clients,
@@ -74,7 +74,9 @@ const ctx = {
   },
 };
 startConsole(ctx);
-startRecordingWatch(ctx);
+// Track names for Split tracks, noted while the WING records.
+Object.assign(ctx, createTrackNames({ store, wing, online: () => ctx.status.online, snapshot: async () => store.data.snapshot, routing: ctx.recorderRouting }));
+setInterval(() => ctx.noteRecorder(), 15000);
 
 // Split tracks and Join tracks (packages/split, shared with the desktop app in apps/desktop).
 // The Mac's folder window opens only for a page on this computer: on a phone it would pop up on the Mac's screen.

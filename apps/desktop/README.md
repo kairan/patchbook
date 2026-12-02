@@ -1,6 +1,6 @@
 # Patchbook Split
 
-A desktop app for macOS, Windows and Linux with only two parts of Patchbook: **Split tracks** (a WING-LIVE recording → one WAV per track) and **Join tracks** (tracks → one stereo WAV). It doesn't need the console.
+A desktop app for macOS, Windows and Linux with only two parts of Patchbook: **Split tracks** (a WING-LIVE recording → one WAV per track) and **Join tracks** (tracks → one stereo WAV). It doesn't need the console; with a WING on the same network it reads the track names from it, and never changes anything on the desk.
 
 It runs the same code as the "Split tracks" tab in the web app, so a fix in one shows up in the other:
 
@@ -47,5 +47,7 @@ Settings (save folder, added folders, speeds) are kept in the app's data folder:
 
 ## Differences from the web app's tab
 
-- **Track names:** there is no console, so you type the names, or leave them blank and the files are just numbered. The web app can name tracks after what fed them on the desk.
+- **Track names:** with the computer on the WING's network, the app finds the console by itself (or use **Find on network**, or type its IP) and names the tracks after what feeds them, like the web app. Names are noted when a card starts recording only while the app is open. Without a WING, you type the names, or leave them blank and the files are just numbered.
+- **macOS:** the first time it looks for the WING, macOS asks to allow access to the local network. Allow it, or the console can't be found.
+- **Windows:** the first time, Windows Firewall asks whether Patchbook Split may use the network. Allow it on private networks, or the console's answers don't get through.
 - **Eject:** works on macOS and Linux. On Windows, eject the card from File Explorer.

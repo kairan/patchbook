@@ -19,12 +19,12 @@ The split runs in a worker thread and writes one mono WAV per track, with progre
 
 ## Track names
 
-- **Noted while recording:** when a card starts recording, the full app notes each track's source name (`store.data.recordings`, checked every 15 s; see `noteRecorder` in [`recordings.js`](../../apps/server/src/recordings.js)).
+- **Noted while recording:** when a card starts recording, the app notes each track's source name (`store.data.recordings`, checked every 15 s; see `noteRecorder` in [`names.js`](../../packages/split/src/names.js)). Both apps do this while they're open and a WING answers.
 - **Used by a split, in this order:**
   1. the names noted for that recording, matched by time, or by length when the console clock is off;
   2. otherwise, the desk's names now;
   3. the page lets you edit them in either case.
-- **In the desktop app:** there is no console, so the names are typed, or the files are just numbered.
+- **In the desktop app:** the WING is optional. With one on the network (found by itself, by "Find on network", or by its IP), the names come from it the same way. [`desk.js`](../../packages/split/src/desk.js) only reads from it; the desktop app has no code that writes to the console. With no WING, the names are typed, or the files are just numbered.
 
 ## Join
 
@@ -36,7 +36,7 @@ Join puts mono WAVs from a split recording into one new stereo WAV in the same f
 
 ## Each OS
 
-- **Folder rules:** `onThisComputer` in [`service.js`](../../packages/split/src/service.js). On macOS and Linux, a save folder must be in the home folder or on a mounted disk (`/Volumes`, `/media`, `/run/media`, `/mnt`); on Windows, any drive or network path is accepted.
+- **Folder rules:** `onThisComputer` in [`service.js`](../../packages/split/src/service.js). On macOS and Linux, a save folder must be in the home folder or on a mounted disk (`/Volumes`, `/media`, `/run/media`, `/mnt`); on Windows, any drive or network path except the Windows, Program Files and ProgramData folders. A save folder is never on the card: `onCard` checks the real path (links, letter case and accents on a Mac, `\\?\E:\` on Windows) and the disk itself, since a card is always a disk of its own.
 - **Eject:** [`os-tools.js`](../../packages/split/src/os-tools.js) uses `diskutil` on macOS and `udisksctl` on Linux. On Windows there is none: the page says to use File Explorer.
 - **Choosing a folder:**
   - in the full app on a Mac, the Mac's own folder window, but only for a page open on that Mac;

@@ -379,7 +379,7 @@ input[type="search"] { min-width: 260px; flex: 0 1 340px; }
 /* ---- split tracks ---- */
 .split-settings { margin-bottom: 14px; }
 .split-settings .row { display: flex; flex-wrap: wrap; gap: 8px; }
-.split-settings #splitDest, .split-settings #splitSrc { flex: 1 1 320px; min-width: 0; font-family: var(--mono); font-size: 13px; }
+.split-settings #splitDest, .split-settings #splitSrc, .split-settings #splitWingIp { flex: 1 1 320px; min-width: 0; font-family: var(--mono); font-size: 13px; }
 .split-dest { font-size: 14px; font-weight: 600; }
 .split-card { margin-bottom: 14px; }
 .split-card .card-head .card-n { overflow-wrap: anywhere; white-space: normal; }

@@ -2,7 +2,8 @@
 // user confirms). See docs/internals/02_console-writes.md.
 import { msg } from '#i18n/i18n.js';
 import { json, readBody, str } from '#shared/http.js';
-import { readRecorder, recorderModel, recorderAction, actionsFor, stateText } from '../recorder.js';
+import { readRecorder, recorderModel, stateText } from '#wing/recorder.js';
+import { recorderAction, actionsFor } from '../recorder.js';
 import { publicState } from '../state.js';
 
 export async function recorderRoutes(ctx, route, req, res, url, t) {
@@ -13,7 +14,7 @@ export async function recorderRoutes(ctx, route, req, res, url, t) {
       // Routing changes rarely: read it on open (?full) and every 30 s; status on every poll.
       const full = url.searchParams.has('full') || !recorderRouting.v || Date.now() - recorderRouting.at > 30000;
       const r = await readRecorder(wing, { routing: full });
-      if (full) { Object.assign(recorderRouting, { v: r.v, at: Date.now() }); rememberRouting(r.v, r.at); }
+      if (full) { Object.assign(recorderRouting, { v: r.v, at: Date.now() }); await rememberRouting(r.v, r.at); }
       const model = recorderModel({ ...r.v, at: r.at }, recorderRouting.v, store.data.snapshot, t);
       // Offline copies saved before Patchbook read the recorders don't have their routing.
       model.routingMissing = OFFLINE && !offlinePatch.image.params['/io/out/CRD/1/grp'];

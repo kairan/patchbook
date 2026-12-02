@@ -1,7 +1,7 @@
 // Patchbook Split: the desktop app (macOS, Windows, Linux) for Split tracks and Join tracks only.
 // It runs the same code as Patchbook's "Split tracks" tab (packages/split, apps/web/src/tabs/split.js),
 // copied into core/ by scripts/stage.mjs, on a small server that only this computer can reach, and
-// shows it in its own window. No console connection: it only reads cards and folders.
+// shows it in its own window. It only reads cards and folders, and (optional) the track names from a WING.
 import { app, BrowserWindow, dialog, shell } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,12 +10,14 @@ import { translator } from '#i18n/i18n.js';
 
 const core = path.join(path.dirname(fileURLToPath(import.meta.url)), 'core');
 
-// One window: opening the app again brings it to the front.
-if (!app.requestSingleInstanceLock()) app.quit();
+// One window: opening the app again brings it to the front. The second copy stops here, before it
+// starts a server on the same data file.
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 let win = null;
 let server = null;
 let quitting = false;
+let stopping = false; // cancelled on quit: waiting for the jobs to delete what they wrote
 
 // The page keeps its language choice; before the page has one, follow the computer's language.
 async function pageLang() {
@@ -46,7 +48,9 @@ function createWindow() {
 
   // Closing while a split or join runs: ask first. Quitting cancels it (what was written so far is deleted).
   win.on('close', async (e) => {
-    if (quitting || !server.service.busy()) return;
+    if (quitting) return;
+    if (stopping) return e.preventDefault();
+    if (!server.service.busy()) return;
     e.preventDefault();
     const t = translator(await pageLang());
     const { response } = await dialog.showMessageBox(win, {
@@ -56,10 +60,14 @@ function createWindow() {
       message: t('A split or join is still running.'),
       detail: t('If you quit now, it is cancelled and what was written so far is deleted. The card is not touched.'),
     });
-    if (response !== 1) return;
-    quitting = true;
+    if (response !== 1 || stopping) return;
+    stopping = true;
     server.service.cancelAll();
-    setTimeout(() => app.quit(), 1500); // give the workers a moment to delete their partial files
+    // Quit once the workers have stopped and deleted their partial files (a minute at most).
+    const until = Date.now() + 60e3;
+    while (server.service.busy() && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    quitting = true;
+    app.quit();
   });
   win.on('closed', () => { win = null; });
 }
