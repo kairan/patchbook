@@ -1,0 +1,89 @@
+name: Patchbook Split app
+
+# Builds the Split tracks desktop app (apps/desktop) for macOS, Windows and Linux, each on its own
+# system, and opens each build once (--smoke-test) to check it starts. Run it by hand from the
+# Actions tab (the builds are kept as artifacts), or push a tag like split-v0.1.0 to also publish
+# them as a GitHub release. Builds are not signed: see apps/desktop/README.md for opening them.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['split-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+      - run: npm test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS
+            args: --mac dmg --arm64 --x64
+            run: '"dist/mac-arm64/Patchbook Split.app/Contents/MacOS/Patchbook Split"'
+          - os: windows-latest
+            label: Windows
+            args: --win nsis --x64
+            run: '"dist/win-unpacked/Patchbook Split.exe"'
+          - os: ubuntu-latest
+            label: Linux
+            args: --linux AppImage --x64
+            run: xvfb-run -a dist/linux-unpacked/patchbook-split --no-sandbox
+    name: Build ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - name: Build
+        run: npm run dist -- ${{ matrix.args }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false' # no signing certificate: macOS gets an ad-hoc signature
+      - name: Open the built app once
+        run: ${{ matrix.run }} --smoke-test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Patchbook-Split-${{ matrix.label }}
+          path: |
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/*.AppImage
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/split-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: builds
+          merge-multiple: true
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          name: Patchbook Split ${{ github.ref_name }}
+          files: builds/*

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121418">
+  <title>Patchbook · Split tracks</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <!-- The packages shared with the server, under the same names it imports them by (see package.json "imports"). -->
+  <script type="importmap">{ "imports": { "#i18n/": "/packages/i18n/", "#model/": "/packages/model/" } }</script>
+</head>
+<body>
+  <!-- The Split tracks app (apps/desktop, and npm run split): only Split tracks and Join tracks, no console. -->
+  <header class="top">
+    <div class="brand">
+      <img src="icon.svg" alt="" width="26" height="26">
+      <span>Patchbook · <span data-i18n>Split tracks</span></span>
+    </div>
+    <div class="top-actions">
+      <label class="hint inline" for="langSel" data-i18n>Language</label>
+      <select id="langSel"><option value="pt">Português</option><option value="en">English</option></select>
+    </div>
+  </header>
+
+  <div class="toast" id="toast" role="alert" hidden></div>
+
+  <main>
+    <section id="view-split" class="view"></section>
+  </main>
+
+  <dialog id="confirmDialog" class="dialog" aria-labelledby="confirmTitle">
+    <form method="dialog">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmLead"></p>
+      <ul id="confirmList" class="dialog-list"></ul>
+      <p class="dialog-warn" id="confirmWarn"></p>
+      <div class="row end">
+        <button class="btn" value="cancel" type="submit" data-i18n>Cancel</button>
+        <button class="btn primary danger-fill" value="ok" type="submit" id="confirmOk"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="split-main.js"></script>
+</body>
+</html>

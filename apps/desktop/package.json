@@ -1,0 +1,63 @@
+{
+  "name": "patchbook-split",
+  "productName": "Patchbook Split",
+  "version": "0.1.0",
+  "description": "Split WING-LIVE recordings into one WAV per track, and join tracks into a stereo file",
+  "author": "Patchbook",
+  "private": true,
+  "type": "module",
+  "main": "main.js",
+  "imports": {
+    "#i18n/*": "./core/packages/i18n/src/*",
+    "#split/*": "./core/packages/split/src/*"
+  },
+  "scripts": {
+    "stage": "node scripts/stage.mjs",
+    "start": "node scripts/stage.mjs && electron .",
+    "dist": "node scripts/stage.mjs && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.3.4",
+    "electron-builder": "26.18.1"
+  },
+  "build": {
+    "appId": "app.patchbook.split",
+    "productName": "Patchbook Split",
+    "artifactName": "Patchbook-Split-${version}-${os}-${arch}.${ext}",
+    "asar": false,
+    "files": [
+      "main.js",
+      "package.json",
+      "core/**"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.music",
+      "identity": "-"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Audio",
+      "syncDesktopName": true
+    }
+  },
+  "desktopName": "patchbook-split.desktop"
+}

@@ -4,10 +4,19 @@
   "description": "Church sound patch sheet that syncs from a Behringer WING + S32 stage box",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22" },
+  "imports": {
+    "#i18n/*": "./packages/i18n/src/*",
+    "#model/*": "./packages/model/src/*",
+    "#shared/*": "./packages/shared/src/*",
+    "#split/*": "./packages/split/src/*",
+    "#wing/*": "./packages/wing/src/*"
+  },
   "scripts": {
-    "start": "node server.js",
-    "demo": "node server.js --demo",
-    "test": "node --test test/*.test.js"
+    "start": "node apps/server/src/main.js",
+    "demo": "node apps/server/src/main.js --demo",
+    "split": "node apps/server/src/split-app.js",
+    "desktop": "npm --prefix apps/desktop start",
+    "test": "node --test --test-concurrency=1 \"apps/*/src/**/*.test.js\" \"packages/*/src/**/*.test.js\" \"scripts/*.test.js\""
   }
 }
