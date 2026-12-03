@@ -58,7 +58,7 @@ function createWindow() {
       buttons: [t('Keep working'), t('Quit and cancel it')],
       defaultId: 0, cancelId: 0,
       message: t('A split or join is still running.'),
-      detail: t('If you quit now, it is cancelled and what was written so far is deleted. The card is not touched.'),
+      detail: t('If you quit now, it is cancelled and what was written so far is deleted. The card or stick is not touched.'),
     });
     if (response !== 1 || stopping) return;
     stopping = true;

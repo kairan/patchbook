@@ -1,12 +1,12 @@
 // Split tracks and Join tracks, as HTTP routes: shared by Patchbook's server (apps/server, the
 // "Split tracks" tab) and the Split tracks desktop app (./server.js, apps/desktop).
-// Reads WING-LIVE cards and copied folders only: it never writes, deletes or formats a card, and
-// never talks to the console. Track names come from `names(session)`, which the caller provides
+// Reads WING-LIVE cards, USB sticks from the WING's USB recorder and copied folders only: it never
+// writes, deletes or formats a card or a stick, and never talks to the console. Track names come from `names(session)`, which the caller provides
 // (Patchbook knows the desk's names; the desktop app doesn't).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findCards, listSessions, sessionDirs, readSession, defaultRoots, freeSpace, spaceNeeded, sessionFolderName, safeName } from './split.js';
+import { findCards, findSticks, listSessions, recordingsIn, readRecording, defaultRoots, freeSpace, spaceNeeded, sessionFolderName, safeName } from './split.js';
 import { SplitJobs, estimateSeconds, defaultSplitDir } from './jobs.js';
 import { JoinJobs, folderTracks, defaultSide, defaultJoinName, joinPlan, SIDES } from './join.js';
 import { canEject, ejectCard } from './os-tools.js';
@@ -93,18 +93,26 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
     if (!dest || !path.isAbsolute(dest)) return 'Type the full path of a folder on this computer, like {example}.';
     const d = path.resolve(dest);
     if (!onThisComputer(d)) return 'Choose a folder inside your home folder ({home}) or on another disk.';
-    if (cards.some((c) => onCard(d, c.path))) return 'That folder is on the card itself. Choose one on the computer.';
+    const on = cards.find((c) => onCard(d, c.path));
+    if (on) return on.kind === 'stick' ? 'That folder is on the USB stick itself. Choose one on the computer.' : 'That folder is on the card itself. Choose one on the computer.';
     try { if (fs.existsSync(d) && !fs.statSync(d).isDirectory()) return 'That is a file, not a folder.'; } catch {}
     return null;
   }
 
-  // Where recordings come from: WING-LIVE cards in the reader (found by themselves) and folders on the
-  // computer where the card's files were already copied (added on the page, settings.splitSources).
+  // Where recordings come from: WING-LIVE cards in the reader and USB sticks from the WING's USB
+  // recorder (found by themselves), and folders on the computer where their files were already copied
+  // (added on the page, settings.splitSources). Cards and sticks are read only, and copied first.
+  function removable() {
+    const roots = cardRoots();
+    const cards = findCards(roots).map((c) => ({ ...c, kind: 'card' }));
+    // PATCHBOOK_CARD_ROOTS is for tests, whose pretend sticks are folders, not disks.
+    return [...cards, ...findSticks(roots, cards.map((c) => c.path), { anyFolder: !!process.env.PATCHBOOK_CARD_ROOTS }).map((c) => ({ ...c, kind: 'stick' }))];
+  }
   function splitSources() {
-    const cards = findCards(cardRoots()).map((c) => ({ ...c, kind: 'card' }));
-    const folders = (store.data.settings.splitSources ?? []).filter((p) => !cards.some((c) => c.path === p))
+    const disks = removable();
+    const folders = (store.data.settings.splitSources ?? []).filter((p) => !disks.some((c) => c.path === p))
       .map((p) => ({ path: p, name: path.basename(p) || p, kind: 'folder', missing: !fs.existsSync(p) }));
-    return [...cards, ...folders];
+    return [...disks, ...folders];
   }
 
   function sourceProblem(dir) {
@@ -112,16 +120,16 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
     const d = path.resolve(dir);
     if (!onThisComputer(d)) return 'Choose a folder inside your home folder ({home}) or on another disk.';
     try { if (!fs.statSync(d).isDirectory()) return 'That is a file, not a folder.'; } catch { return 'That folder doesn’t exist.'; }
-    if (!sessionDirs(d).length) return 'No WING-LIVE recordings in that folder. Choose the folder with the files copied from the card (X_LIVE, or the recording folders inside it).';
+    if (!recordingsIn(d).length) return 'No WING recordings in that folder. Choose the folder with the files copied from the card (X_LIVE, or the recording folders inside it) or from the USB stick.';
     return null;
   }
 
   function findSession(sourcePath, id) {
     const card = splitSources().find((c) => c.path === sourcePath && !c.missing);
     if (!card || typeof id !== 'string') return null;
-    const dir = sessionDirs(card.path).find((x) => x.id === id)?.dir;
-    if (!dir) return null;
-    try { return { card, session: readSession(dir) }; } catch (err) { return { card, error: err.message }; }
+    const ref = recordingsIn(card.path).find((x) => x.id === id);
+    if (!ref) return null;
+    try { return { card, session: readRecording(card.path, ref) }; } catch (err) { return { card, error: err.message }; }
   }
 
   function addSource(d) {
@@ -144,11 +152,11 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
           ...c,
           busy: splitJobs.busyWith(c.path),
           sessions: c.missing ? [] : listSessions(c.path).map((x) => x.error ? { id: x.id, error: x.error } : {
-            id: x.id, start: x.start, seconds: x.seconds, channels: x.channels, rate: x.rate, bits: x.bits, bytes: x.bytes,
+            id: x.id, recorder: x.recorder, file: x.recorder === 'usb' ? x.id : null, start: x.start, seconds: x.seconds, channels: x.channels, rate: x.rate, bits: x.bits, bytes: x.bytes,
             pieces: x.pieces.length, markers: x.markers.length, folder: sessionFolderName(x),
             queued: splitJobs.has(c.path, x.id),
             done: log.filter((l) => l.id === x.id && l.start === x.start && fs.existsSync(l.outDir)).map((l) => l.outDir)[0] ?? null,
-            estimateS: Math.round(estimateSeconds(x.bytes, false, sp, c.kind === 'card')), estimateVerifyS: Math.round(estimateSeconds(x.bytes, true, sp, c.kind === 'card')),
+            estimateS: Math.round(estimateSeconds(x.bytes, false, sp, c.kind !== 'folder')), estimateVerifyS: Math.round(estimateSeconds(x.bytes, true, sp, c.kind !== 'folder')),
           }),
         })),
         job: splitJobs.view(),
@@ -157,7 +165,7 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
 
     if (route === 'GET /api/split/tracks') {
       const found = findSession(url.searchParams.get('card'), url.searchParams.get('id'));
-      if (!found) return json(res, 404, { error: t('That recording isn’t on a card in this computer any more.') });
+      if (!found) return json(res, 404, { error: t('That recording isn’t on a card or USB stick in this computer any more.') });
       if (found.error) return json(res, 422, { error: found.error });
       const n = await names(found.session);
       const byTrack = new Map(n.tracks.map((x) => [x.track, x]));
@@ -174,18 +182,18 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
       if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: t('Send JSON.') });
       const body = await readBody(req);
       const found = findSession(String(body.card ?? ''), body.id);
-      if (!found) return json(res, 404, { error: t('That recording isn’t on a card in this computer any more.') });
+      if (!found) return json(res, 404, { error: t('That recording isn’t on a card or USB stick in this computer any more.') });
       if (found.error) return json(res, 422, { error: found.error });
       if (splitJobs.has(found.card.path, found.session.id)) return json(res, 409, { error: t('That recording is already being split.') });
       const dest = path.resolve(str(body.dest ?? splitDir(), 1024).trim() || splitDir());
-      const problem = destProblem(dest, findCards(cardRoots()));
+      const problem = destProblem(dest, removable());
       if (problem) return json(res, 400, { error: t(problem, destExample) });
       const tracks = (Array.isArray(body.tracks) ? body.tracks : [])
         .map((x) => ({ track: Number(x?.track), name: str(x?.name, 40).trim() }))
         .filter((x, i, all) => Number.isInteger(x.track) && x.track >= 1 && x.track <= found.session.channels && all.findIndex((y) => y.track === x.track) === i);
       if (!tracks.length) return json(res, 400, { error: t('Choose at least one track.') });
       // Room for the copy and the tracks of this one and of the ones already waiting.
-      const copy = found.card.kind === 'card'; // files already on the computer are split where they are
+      const copy = found.card.kind !== 'folder'; // files already on the computer are split where they are
       const waiting = [splitJobs.current, ...splitJobs.queue].filter(Boolean).reduce((n, j) => n + spaceNeeded(j.session, j.tracks.length, j.copy), 0);
       const need = spaceNeeded(found.session, tracks.length, copy) + waiting;
       const free = freeSpace(dest);
@@ -208,7 +216,7 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
     if (route === 'POST /api/split/dest') {
       const body = await readBody(req);
       const dest = path.resolve(str(body.dest, 1024).trim());
-      const problem = destProblem(dest, findCards(cardRoots()));
+      const problem = destProblem(dest, removable());
       if (problem) return json(res, 400, { error: t(problem, destExample) });
       store.data.settings.splitDir = dest;
       store.save();
@@ -234,7 +242,7 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
 
     if (route === 'POST /api/split/choose-source') {
       if (!chooseFolder || !canChoose(req)) return json(res, 403, { error: t('The folder window only opens on the computer running Patchbook. Type the path instead.') });
-      const pick = await chooseFolder(os.homedir(), t('Choose the folder with the files copied from the WING-LIVE card'));
+      const pick = await chooseFolder(os.homedir(), t('Choose the folder with the files copied from the WING-LIVE card or the USB stick'));
       if (pick.cancelled) return json(res, 200, { cancelled: true });
       if (pick.error) return json(res, 500, { error: t('Couldn’t open the folder window: {why}', { why: pick.error }) });
       const problem = sourceProblem(pick.path);
@@ -249,7 +257,7 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
       const pick = await chooseFolder(fs.existsSync(now) ? now : os.homedir(), t('Where should the split tracks be saved?'));
       if (pick.cancelled) return json(res, 200, { cancelled: true });
       if (pick.error) return json(res, 500, { error: t('Couldn’t open the folder window: {why}', { why: pick.error }) });
-      const problem = destProblem(pick.path, findCards(cardRoots()));
+      const problem = destProblem(pick.path, removable());
       if (problem) return json(res, 400, { error: t(problem, destExample) });
       store.data.settings.splitDir = pick.path;
       store.save();
@@ -259,12 +267,13 @@ export function createSplitService({ store, broadcast = () => {}, names, chooseF
     // Ejects the card from the computer, so it can be pulled out safely. Never while a split reads it.
     if (route === 'POST /api/split/eject') {
       const body = await readBody(req);
-      const card = splitSources().find((c) => c.kind === 'card' && c.path === String(body.card ?? ''));
-      if (!card) return json(res, 404, { error: t('That card isn’t in this computer any more.') });
-      if (!canEject()) return json(res, 501, { error: t('Eject the card from the computer’s file manager.') });
-      if (splitJobs.busyWith(card.path)) return json(res, 409, { error: t('A split is still reading this card. Wait for it, or cancel it first.') });
+      const card = removable().find((c) => c.path === String(body.card ?? ''));
+      if (!card) return json(res, 404, { error: t('That card or USB stick isn’t in this computer any more.') });
+      if (!canEject()) return json(res, 501, { error: t('Eject the card or stick from the computer’s file manager.') });
+      // Also a split reading a folder on it that was added by hand.
+      if ([splitJobs.current, ...splitJobs.queue].some((j) => j && isInside(j.card, card.path))) return json(res, 409, { error: t('A split is still reading this card or stick. Wait for it, or cancel it first.') });
       const why = await ejectCard(card.path);
-      if (why) return json(res, 500, { error: t('The computer couldn’t eject the card: {why}', { why }) });
+      if (why) return json(res, 500, { error: t('The computer couldn’t eject it: {why}', { why }) });
       return json(res, 200, { ok: true });
     }
 

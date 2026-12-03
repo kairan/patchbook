@@ -28,16 +28,18 @@ export async function createDesk({ store, broadcast, search = true }) {
   // The console as last read, for the source names. Read again at most once a minute. `gen` changes
   // with the console, so a read that was running when it changed isn't kept.
   let snap = null;
-  let snapAt = 0;
+  let snapAt = 0; // last try, read or not: a console that fails the read isn't asked again for a minute
   let gen = 0;
+  let reading = null; // one read at a time
   async function snapshot() {
-    if (desk.online && Date.now() - snapAt > 60e3) {
+    if (desk.online && !reading && Date.now() - snapAt > 60e3) {
       const g = gen;
-      try {
-        const read = await readConsole(wing, { stageboxPort: s.stageboxPort ?? 'A' });
-        if (g === gen) { snap = read; snapAt = Date.now(); }
-      } catch {}
+      snapAt = Date.now();
+      reading = readConsole(wing, { stageboxPort: s.stageboxPort ?? 'A' })
+        .then((read) => { if (g === gen) snap = read; }, () => {})
+        .finally(() => { reading = null; });
     }
+    if (reading) await reading;
     return snap;
   }
   const names = createTrackNames({ store, wing, online: () => desk.online && !closed, snapshot });

@@ -25,7 +25,7 @@ Your data is saved in `data/patchbook.json`. Copy that file to back it up.
 
 ## Patchbook Split (desktop app)
 
-Split tracks and Join tracks also come as a desktop app for macOS, Windows and Linux. It doesn't need the console, but when a WING is on the network it names the tracks after it (it only reads from the console). See [apps/desktop/README.md](apps/desktop/README.md). Without installing it, `npm run split` opens the same page in a browser.
+Split tracks (a WING-LIVE SD card or USB stick recording → one WAV per track) and Join tracks also come as a desktop app for macOS, Windows and Linux. It doesn't need the console, but when a WING is on the network it names the tracks after it (it only reads from the console). See [apps/desktop/README.md](apps/desktop/README.md). Without installing it, `npm run split` opens the same page in a browser.
 
 ## Working on it
 

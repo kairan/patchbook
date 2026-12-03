@@ -1,9 +1,10 @@
-// WING-LIVE recordings on this computer (the Split tracks tab): finds a WING-LIVE SD card in the
-// computer's card reader (or a folder where its files were already copied), lists its recordings,
-// copies a recording off the card (optionally checking the copy byte by byte) and splits the copy
-// into one mono WAV file per track. Files already on the computer are split where they are.
+// WING recordings on this computer (the Split tracks tab): finds a WING-LIVE SD card in the computer's
+// card reader or a USB stick from the WING's USB recorder (or a folder where their files were already
+// copied), lists the recordings, copies one to the computer (optionally checking the copy byte by
+// byte) and splits the copy into one mono WAV file per track. Files already on the computer are
+// split where they are.
 //
-// The card is only ever read: nothing here writes to it, deletes from it or formats it. (Deleting
+// Cards and sticks are only ever read: nothing here writes to them, deletes from them or formats them. (Deleting
 // sessions on the computer left the card in a state the WING wanted to format, 2026-11-22: clear the
 // card on the WING itself.) Nothing here talks to the console either.
 //
@@ -13,6 +14,10 @@
 // SE_LOG.BIN (little-endian 32-bit words): 0 session id, 1 channels, 2 sample rate, 3 date,
 // 4 number of pieces, 5 number of markers, 6 length in sample frames, 7… the size of each piece
 // (in 4-byte words), and from byte 0x41C the markers (frame positions). Checked against real cards.
+//
+// USB stick (the WING's 4-track USB recorder): one WAV per recording, 2 or 4 tracks, 16 or 24-bit, in
+// the folder chosen on the console (REC PATH). The manual doesn't give the file names, so a recording
+// is any WAV with that layout, at most two folders down; "NEW FILE" on the console starts a new one.
 import fs from 'node:fs';
 import path from 'node:path';
 import { msgError } from '#i18n/i18n.js';
@@ -48,6 +53,106 @@ export function findCards(roots = defaultRoots()) {
   return out;
 }
 
+// Disks bigger than this aren't searched for USB recordings by themselves (the WING wants a FAT32
+// stick): an external drive full of music would otherwise fill the list. Add its folder instead.
+const STICK_MAX_BYTES = 512e9;
+const STICK_DEPTH = 2;
+const STICK_MAX_FOLDERS = 200;
+
+/**
+ * Disks with recordings from the WING's USB recorder: [{ path, name }]. `skip`: paths already listed
+ * (cards). Only disks: a folder under /media or /mnt that is on the computer's own disk isn't one
+ * (`anyFolder` lifts that, for tests, whose pretend sticks are folders).
+ */
+export function findSticks(roots = defaultRoots(), skip = [], { anyFolder = false } = {}) {
+  const out = [];
+  for (const root of roots) {
+    const disks = process.platform === 'win32' ? [root] : (() => { try { return fs.readdirSync(root).filter((n) => !n.startsWith('.')).map((n) => path.join(root, n)); } catch { return []; } })();
+    for (const dir of disks) {
+      if (skip.includes(dir) || out.some((x) => x.path === dir)) continue;
+      try {
+        if (fs.lstatSync(dir).isSymbolicLink()) continue; // the Mac's own disk shows up in /Volumes as a link
+        const up = path.dirname(dir);
+        if (!anyFolder && up !== dir && fs.statSync(up).dev === fs.statSync(dir).dev) continue; // not a disk of its own
+        const st = fs.statfsSync(dir);
+        if (!anyFolder && st.blocks * st.bsize > STICK_MAX_BYTES) continue; // a folder's statfs is its host disk's
+      } catch { continue; }
+      if (stickFiles(dir).length) out.push({ path: dir, name: path.basename(dir) || dir });
+    }
+  }
+  return out;
+}
+
+// A WAV's header, kept while the file doesn't change: the page asks every 4 s, and reading every
+// header each time would hold up the server (it also talks to the console).
+const headers = new Map();
+function cachedWavInfo(file, st = fs.statSync(file)) {
+  const key = `${st.size}:${st.mtimeMs}`;
+  const hit = headers.get(file);
+  if (hit?.key === key) return hit.info;
+  let info = null;
+  // A file that isn't a WAV stays known; one that couldn't be read (still mounting, EIO, EACCES) is read again next time.
+  try { info = wavInfo(file); } catch (err) { if (err.code) return null; }
+  headers.delete(file);
+  if (headers.size >= 2000) headers.delete(headers.keys().next().value); // the oldest
+  headers.set(file, { key, info });
+  return info;
+}
+
+/** Is this the WING USB recorder's kind of file: plain PCM, 2 or 4 tracks, 16 or 24-bit? */
+const isStickWav = (w) => !!w && (w.format === 1 || w.format === 0xfffe) && [2, 4].includes(w.channels) && [16, 24].includes(w.bits) && w.dataBytes > 0;
+
+/** USB recorder files in `source` and its folders, at most STICK_DEPTH down. WING-LIVE folders are left out. */
+export function stickFiles(source) {
+  const out = [];
+  let folders = 0;
+  const walk = (dir, depth) => {
+    if (++folders > STICK_MAX_FOLDERS) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const live = isLiveSession(dir);
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue; // also the Mac's "._" files
+      const p = path.join(dir, e.name);
+      // The pieces of a WING-LIVE recording belong to it (sessionDirs), not to the stick.
+      if (e.isFile() && /\.wav$/i.test(e.name) && !(live && PIECE.test(e.name))) { try { if (isStickWav(cachedWavInfo(p))) out.push(p); } catch {} }
+      // `original`: where a split keeps its copy of the stick's file; that copy isn't another stick.
+      else if (e.isDirectory() && depth < STICK_DEPTH && e.name !== CARD_FOLDER && e.name !== 'original') walk(p, depth + 1);
+    }
+  };
+  walk(source, 0);
+  return out;
+}
+
+const localTime = (d) => {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+
+/**
+ * One recording from the USB recorder, shaped like a card's (readSession), with one piece. Its start
+ * is the file's creation time (the console's clock, kept by the stick) when that is at least the
+ * recording's length before its last write (a pause makes the gap longer); otherwise, as after a
+ * copy that stamped both with the copy's time, its last write less its length. `id`: its path
+ * inside `source`, with "/".
+ */
+export function readStickRecording(source, file) {
+  const st = fs.statSync(file);
+  const w = cachedWavInfo(file, st);
+  if (!isStickWav(w)) throw new Error(`${path.basename(file)}: not a recording from the WING's USB recorder`);
+  const frames = Math.floor(w.dataBytes / (w.channels * (w.bits / 8)));
+  const seconds = frames / w.rate;
+  const gap = (st.mtimeMs - st.birthtimeMs) / 1000;
+  const born = st.birthtimeMs > 0 && gap >= seconds - 2 && gap < seconds + 12 * 3600 ? st.birthtimeMs : st.mtimeMs - seconds * 1000;
+  return {
+    id: path.relative(source, file).split(path.sep).join('/'),
+    recorder: 'usb', file: path.basename(file), dir: path.dirname(file), start: localTime(new Date(born)),
+    channels: w.channels, rate: w.rate, bits: w.bits, frames, seconds, bytes: st.size,
+    pieces: [{ file: path.basename(file), size: st.size, dataAt: w.dataAt, dataBytes: w.dataBytes }],
+    markers: [], hasLog: false,
+  };
+}
+
 /** A FAT date-time word as local console time, 'YYYY-MM-DDTHH:MM:SS' (no time zone: the console's clock). */
 export function fatTime(word) {
   const d = word >>> 16;
@@ -63,19 +168,21 @@ export function fatTime(word) {
 export function wavInfo(file) {
   const fd = fs.openSync(file, 'r');
   try {
-    const h = Buffer.alloc(65536);
-    const n = fs.readSync(fd, h, 0, h.length, 0);
-    if (n < 12 || h.toString('ascii', 0, 4) !== 'RIFF' || h.toString('ascii', 8, 12) !== 'WAVE') throw new Error(`${path.basename(file)} is not a WAV file`);
+    const fileSize = fs.fstatSync(fd).size;
+    const h = Buffer.alloc(24);
+    const read = (pos, len) => fs.readSync(fd, h, 0, len, pos);
+    if (read(0, 12) < 12 || h.toString('ascii', 0, 4) !== 'RIFF' || h.toString('ascii', 8, 12) !== 'WAVE') throw new Error(`${path.basename(file)} is not a WAV file`);
+    // Chunk by chunk from the start, wherever they are (some files put a big JUNK or bext chunk first).
     let i = 12;
     let fmt = null;
-    while (i + 8 <= n) {
-      const id = h.toString('ascii', i, i + 4);
-      const size = h.readUInt32LE(i + 4);
-      if (id === 'fmt ') fmt = { format: h.readUInt16LE(i + 8), channels: h.readUInt16LE(i + 10), rate: h.readUInt32LE(i + 12), bits: h.readUInt16LE(i + 22) };
+    for (let k = 0; k < 1000 && i + 8 <= fileSize; k++) {
+      read(i, 8);
+      const id = h.toString('ascii', 0, 4);
+      const size = h.readUInt32LE(4);
+      if (id === 'fmt ' && read(i + 8, 16) === 16) fmt = { format: h.readUInt16LE(0), channels: h.readUInt16LE(2), rate: h.readUInt32LE(4), bits: h.readUInt16LE(14) };
       if (id === 'data') {
         if (!fmt) break;
         // A piece still being written (or cut short) can say more than the file holds.
-        const fileSize = fs.fstatSync(fd).size;
         return { ...fmt, dataAt: i + 8, dataBytes: Math.min(size, fileSize - (i + 8)) };
       }
       i += 8 + size + (size & 1);
@@ -114,7 +221,7 @@ export function readSession(dir) {
   const log = fs.existsSync(path.join(dir, 'SE_LOG.BIN')) ? readLog(path.join(dir, 'SE_LOG.BIN')) : null;
   const start = (SESSION_ID.test(id) && fatTime(parseInt(id, 16))) || null;
   return {
-    id, dir, start, channels, rate, bits, frames,
+    id, recorder: 'card', dir, start, channels, rate, bits, frames,
     seconds: frames / rate,
     bytes: pieces.reduce((n, p) => n + p.size, 0) + (log ? fs.statSync(path.join(dir, 'SE_LOG.BIN')).size : 0),
     pieces: pieces.map(({ file, size, dataAt, dataBytes }) => ({ file, size, dataAt, dataBytes })),
@@ -123,7 +230,19 @@ export function readSession(dir) {
   };
 }
 
-const hasPieces = (dir) => { try { return fs.readdirSync(dir).some((f) => PIECE.test(f)); } catch { return false; } };
+const pieceNames = (dir) => { try { return fs.readdirSync(dir).filter((f) => PIECE.test(f)).sort(); } catch { return []; } };
+
+/**
+ * Is `dir` a WING-LIVE recording (or a copy of one)? Its files are named 00000001.WAV…, but a stick's
+ * might be too, so the name alone isn't enough: it also has SE_LOG.BIN, or the session's folder name
+ * (8 hex digits), or the card's 32-bit samples.
+ */
+function isLiveSession(dir) {
+  const pieces = pieceNames(dir);
+  if (!pieces.length) return false;
+  if (fs.existsSync(path.join(dir, 'SE_LOG.BIN')) || SESSION_ID.test(path.basename(dir))) return true;
+  try { return cachedWavInfo(path.join(dir, pieces[0]))?.bits === 32; } catch { return false; }
+}
 const subdirs = (dir) => { try { return fs.readdirSync(dir).filter((n) => !n.startsWith('.') && fs.statSync(path.join(dir, n)).isDirectory()); } catch { return []; } };
 
 /**
@@ -135,14 +254,23 @@ const subdirs = (dir) => { try { return fs.readdirSync(dir).filter((n) => !n.sta
 export function sessionDirs(source) {
   const xlive = path.join(source, CARD_FOLDER);
   if (fs.existsSync(xlive)) return subdirs(xlive).map((n) => ({ id: n, dir: path.join(xlive, n), strict: true }));
-  if (hasPieces(source)) return [{ id: path.basename(source), dir: source, strict: true }];
-  return subdirs(source).filter((n) => hasPieces(path.join(source, n))).map((n) => ({ id: n, dir: path.join(source, n), strict: false }));
+  if (isLiveSession(source)) return [{ id: path.basename(source), dir: source, strict: true }];
+  return subdirs(source).filter((n) => isLiveSession(path.join(source, n))).map((n) => ({ id: n, dir: path.join(source, n), strict: false }));
 }
 
-/** Every recording on a card (or in a folder of copied card files), newest first. Ones that can't be read come with their error. */
+/** The recordings in a card, a USB stick or a folder of copied files: WING-LIVE sessions and USB recorder files. [{ id, dir?, file? }] */
+export function recordingsIn(source) {
+  const sticks = stickFiles(source).map((file) => ({ id: path.relative(source, file).split(path.sep).join('/'), file }));
+  return [...sessionDirs(source), ...sticks];
+}
+
+/** Reads one entry of recordingsIn. */
+export const readRecording = (source, ref) => (ref.file ? readStickRecording(source, ref.file) : readSession(ref.dir));
+
+/** Every recording on a card, a stick or in a folder, newest first. Ones that can't be read come with their error. */
 export function listSessions(source) {
-  return sessionDirs(source).map(({ id, dir }) => {
-    try { return readSession(dir); } catch (err) { return { id, dir, error: err.message }; }
+  return recordingsIn(source).map((ref) => {
+    try { return readRecording(source, ref); } catch (err) { return { id: ref.id, dir: ref.dir, error: err.message }; }
   }).sort((a, b) => String(b.start ?? b.id).localeCompare(String(a.start ?? a.id)));
 }
 
@@ -177,7 +305,7 @@ function readFully(fd, buf, len, pos) {
   let got = 0;
   while (got < len) {
     const n = fs.readSync(fd, buf, got, len - got, pos + got);
-    if (!n) throw msgError('A file ended early. Was the card taken out?');
+    if (!n) throw msgError('A file ended early. Was the card or stick taken out?');
     got += n;
   }
 }
@@ -232,12 +360,12 @@ export function processSession({ session, outDir, verify = false, copy = true, t
       const b = fs.openSync(path.join(original, f), 'r');
       try {
         const size = fs.fstatSync(a).size;
-        if (fs.fstatSync(b).size !== size) throw msgError('The copy of {file} has a different size from the one on the card.', { file: f });
+        if (fs.fstatSync(b).size !== size) throw msgError('The copy of {file} has a different size from the original.', { file: f });
         for (let pos = 0; pos < size; pos += BLOCK) {
           const len = Math.min(BLOCK, size - pos);
           readFully(a, buf, len, pos);
           readFully(b, other, len, pos);
-          if (buf.compare(other, 0, len, 0, len) !== 0) throw msgError('The copy of {file} is different from the one on the card. Try again; if it happens again, the card or the reader may be failing.', { file: f });
+          if (buf.compare(other, 0, len, 0, len) !== 0) throw msgError('The copy of {file} is different from the original. Try again; if it happens again, the card, the stick or the reader may be failing.', { file: f });
           done += len;
           tick('verify', done);
         }

@@ -231,21 +231,21 @@ export class SplitJobs {
     const r = job.result;
     const names = { recording: 'the ones on the desk when the recording started', desk: 'the ones on the desk when it was split', lastKnown: 'the ones on the desk the last time Patchbook read it', typed: 'typed in Patchbook', none: 'none (the files are just numbered)' }[job.namesFrom] ?? 'typed in Patchbook';
     const lines = [
-      t('WING-LIVE recording, split by Patchbook'),
+      t(s.recorder === 'usb' ? 'WING USB stick recording, split by Patchbook' : 'WING-LIVE recording, split by Patchbook'),
       ...(job.folder ? [`${t('Name')}: ${job.folder}`] : []),
       '',
       `${t('Started (console clock)')}: ${s.start ? s.start.replace('T', ' ') : '—'}`,
       `${t('Length')}: ${clockText(s.seconds)}`,
       `${t('Recorded')}: ${t('{n} tracks, {rate} kHz', { n: s.channels, rate: s.rate / 1000 })}; ${t('these files: {bits}-bit mono WAV', { bits: r.bits })}`,
       ...(r.copied
-        ? [`${t('Card folder')}: ${path.relative(path.dirname(job.card), s.dir)}`, `${t('Copy checked byte by byte')}: ${t(r.verified ? 'yes' : 'no')}`]
+        ? [`${t(s.recorder === 'usb' ? 'On the stick' : 'Card folder')}: ${s.recorder === 'usb' ? s.id : path.relative(path.dirname(job.card), s.dir)}`, `${t('Copy checked byte by byte')}: ${t(r.verified ? 'yes' : 'no')}`]
         : [`${t('Split from the files in')}: ${s.dir}`]),
       `${t('Track names')}: ${t(names)}`,
       ...(s.markers.length ? [`${t('Markers')}: ${s.markers.map(clockText).join(', ')}`] : []),
       '',
       ...r.tracks.map((x) => `${x.file}  ${t('peak')} ${x.peakDb == null ? '−∞' : x.peakDb} dBFS${x.peakDb == null || x.peakDb < -80 ? ` (${t('silent')})` : x.peakDb > -1 ? ` (${t('close to clipping')})` : ''}`),
       '',
-      ...(r.copied ? [t('The folder “original” holds the files exactly as they were on the card.')] : []),
+      ...(r.copied ? [t(s.recorder === 'usb' ? 'The folder “original” holds the file exactly as it was on the stick.' : 'The folder “original” holds the files exactly as they were on the card.')] : []),
     ];
     return lines.join('\n') + '\n';
   }

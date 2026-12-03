@@ -4,18 +4,18 @@ import { t, tn, $, esc, when, toast, api, confirmDialog, LOCALE } from '../page.
 
 /** The fixed part of the section: where to read from, where to save, and the boxes the lists go in. */
 function skeleton(t) {
-  return `<p class="hint">${t('Put the WING-LIVE SD card in this computer’s card reader, or add a folder where you already copied the card’s files. Patchbook splits each recording into one WAV file per track, named after what fed each track. From a card it first copies the recording to the folder below. It only reads the card and the source folders: it never deletes or formats anything (clear the card on the WING).')}</p>
+  return `<p class="hint">${t('Put the WING-LIVE SD card in this computer’s card reader or plug in the USB stick from the WING’s USB recorder, or add a folder where you already copied their files. Patchbook splits each recording into one WAV file per track, named after what fed each track. From a card or a stick it first copies the recording to the folder below. It only reads the card, the stick and the source folders: it never deletes or formats anything (clear them on the WING).')}</p>
     <div id="splitWing"></div>
     <div class="card split-settings">
       <label class="split-dest" for="splitSrc"><span>${t('Read from')}</span></label>
-      <p class="hint">${t('A WING-LIVE card in the card reader shows up by itself. To use files already on this computer, add the folder they’re in (the copied X_LIVE folder, or the recording folders).')}</p>
+      <p class="hint">${t('A WING-LIVE card in the card reader, or a USB stick with recordings from the WING, shows up by itself. To use files already on this computer, add the folder they’re in (the copied X_LIVE folder, the recording folders, or the files from the stick).')}</p>
       <div class="row"><input id="splitSrc" autocomplete="off" spellcheck="false" placeholder="${navigator.userAgent.includes('Windows') ? 'D:\\…\\X_LIVE' : '/Users/…/X_LIVE'}"><button class="btn" type="button" id="splitSrcPick" hidden>${t('Choose…')}</button><button class="btn" type="button" id="splitSrcAdd">${t('Add folder')}</button></div>
     </div>
     <div class="card split-settings">
       <label class="split-dest" for="splitDest"><span>${t('Save in this folder (on this computer)')}</span></label>
       <div class="row"><input id="splitDest" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="splitDestPick" hidden>${t('Choose…')}</button><button class="btn" type="button" id="splitDestSave">${t('Use this folder')}</button></div>
       <span class="hint inline" id="splitFree"></span>
-      <label class="check"><input type="checkbox" id="splitVerify"> <span>${t('From a card: also check the copy byte by byte (reads the card twice, so it takes longer)')}</span></label>
+      <label class="check"><input type="checkbox" id="splitVerify"> <span>${t('From a card or a stick: also check the copy byte by byte (reads it twice, so it takes longer)')}</span></label>
     </div>
     <div id="splitJob"></div>
     <div id="splitCards"></div>
@@ -44,7 +44,7 @@ export function initSplit(root, { isVisible }) {
   // The console's clock, shown as it is ("2026-11-22T10:29:52" → "dom., 22 de nov. 10:29").
   const consoleTime = (s) => (s ? new Date(s).toLocaleString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
   const sessionKey = (card, id) => `${card}|${id}`;
-  const PHASE = { copy: 'Copying from the card', verify: 'Checking the copy', split: 'Splitting into tracks' };
+  const PHASE = { copy: 'Copying to the computer', verify: 'Checking the copy', split: 'Splitting into tracks' };
 
   async function loadSplit() {
     if (splitState.loading) return;
@@ -75,28 +75,29 @@ export function initSplit(root, { isVisible }) {
     const job = d?.job;
     const running = job ? [job.current, ...job.queued].filter(Boolean).length : 0;
     if ($('splitCount')) { $('splitCount').hidden = !running; $('splitCount').textContent = running; }
-    if (!d) { $('splitCards').innerHTML = splitState.error ? `<div class="empty"><h2>${t('Couldn’t look for the card')}</h2><p>${esc(splitState.error)}</p></div>` : ''; return; }
+    if (!d) { $('splitCards').innerHTML = splitState.error ? `<div class="empty"><h2>${t('Couldn’t look for the card or stick')}</h2><p>${esc(splitState.error)}</p></div>` : ''; return; }
     if (document.activeElement !== $('splitDest')) $('splitDest').value = d.dest;
     $('splitDestPick').hidden = !d.canChoose;
     $('splitSrcPick').hidden = !d.canChoose;
     $('splitFree').textContent = d.free != null ? t('{n} GB free on this disk.', { n: GB(d.free) }) : '';
     renderSplitJob();
     if (!d.sources.length) {
-      $('splitCards').innerHTML = `<div class="empty"><h2>${t('No WING-LIVE card in this computer')}</h2><p>${t('Put the SD card in the card reader (it shows up here by itself), or add a folder with the files copied from the card.')}</p></div>`;
+      $('splitCards').innerHTML = `<div class="empty"><h2>${t('No WING-LIVE card or USB stick in this computer')}</h2><p>${t('Put the SD card in the card reader or plug in the USB stick (they show up here by themselves), or add a folder with the files copied from them.')}</p></div>`;
       return;
     }
     // Don't redraw an open names list while someone is typing in it.
     if ($('splitCards').contains(document.activeElement) && document.activeElement.matches('input')) return;
     $('splitCards').innerHTML = d.sources.map((c) => {
-      const card = c.kind === 'card';
-      const button = card
-        ? (d.canEject ? `<button class="btn" type="button" data-eject="${esc(c.path)}" ${c.busy ? 'disabled' : ''}>${t('Eject')}</button>` : '')
+      const disk = c.kind !== 'folder'; // a card or a USB stick: read only, copied first, can be ejected
+      const button = disk
+        ? (d.canEject ? `<button class="btn" type="button" data-eject="${esc(c.path)}" data-kind="${c.kind}" ${c.busy ? 'disabled' : ''}>${t('Eject')}</button>` : '')
         : `<button class="btn" type="button" data-unsource="${esc(c.path)}" ${c.busy ? 'disabled' : ''}>${t('Remove from the list')}</button>`;
       const empty = c.missing ? t('This folder isn’t there any more (moved, renamed, or on a disk that’s not connected).')
-        : t(card ? 'No recordings on this card.' : 'No recordings in this folder.');
+        : t({ card: 'No recordings on this card.', stick: 'No recordings on this USB stick.', folder: 'No recordings in this folder.' }[c.kind]);
+      const title = { card: 'Card “{name}”', stick: 'USB stick “{name}”', folder: 'Folder “{name}”' }[c.kind];
       return `<article class="card split-card">
-        <header class="card-head"><h3>${card ? t('Card “{name}”', { name: esc(c.name) }) : t('Folder “{name}”', { name: esc(c.name) })}</h3><span class="card-n">${esc(c.path)}</span>${button}</header>
-        ${!card ? `<p class="hint">${t('Files already on this computer: they are split where they are, without copying.')}</p>` : ''}
+        <header class="card-head"><h3>${t(title, { name: esc(c.name) })}</h3><span class="card-n">${esc(c.path)}</span>${button}</header>
+        ${!disk ? `<p class="hint">${t('Files already on this computer: they are split where they are, without copying.')}</p>` : ''}
         ${c.sessions.length ? c.sessions.map((x) => sessionHtml(c, x)).join('') : `<p class="hint">${empty}</p>`}
       </article>`;
     }).join('');
@@ -106,7 +107,7 @@ export function initSplit(root, { isVisible }) {
     const key = sessionKey(c.path, x.id);
     if (x.error) return `<div class="split-session"><div class="split-line"><b class="num">${esc(x.id)}</b> <span class="chip warn">${esc(x.error)}</span></div></div>`;
     const open = splitState.open === key;
-    const facts = [hms(x.seconds), t('{n} tracks, {rate} kHz', { n: x.channels, rate: x.rate / 1000 }), sizeText(x.bytes), ...(x.markers ? [tn(x.markers, '1 marker', '{n} markers')] : [])];
+    const facts = [...(x.file ? [x.file] : []), hms(x.seconds), t('{n} tracks, {rate} kHz', { n: x.channels, rate: x.rate / 1000 }), sizeText(x.bytes), ...(x.markers ? [tn(x.markers, '1 marker', '{n} markers')] : [])];
     const status = x.queued ? `<span class="chip out">${t('In the queue')}</span>`
       : x.done ? `<span class="chip ok" title="${esc(x.done)}">${t('Already split')}</span>` : '';
     return `<div class="split-session ${open ? 'open' : ''}">
@@ -197,7 +198,7 @@ export function initSplit(root, { isVisible }) {
         <li>${t('{n} tracks in {path}', { n: r.tracks.length, path: `<code>${esc(f.outDir)}</code>` })} (${r.bits} bits${r.verified ? `, ${t('copy checked byte by byte')}` : ''}). ${t('Took {t}.', { t: esc(aboutMin(f.tookS)) })}</li>
         ${silent.length ? `<li>${t('Silent the whole time: {list}.', { list: list(silent) })}</li>` : ''}
         ${hot.length ? `<li class="warn-text">${t('Close to clipping (over −1 dBFS): {list}. Lower the gain on the S32 for these.', { list: list(hot) })}</li>` : ''}
-        <li>${t(r.copied ? 'The original files from the card are in the “original” folder, and info.txt lists the peak of each track.' : 'info.txt lists the peak of each track.')}</li>
+        <li>${t(r.copied ? 'The original files are in the “original” folder, and info.txt lists the peak of each track.' : 'info.txt lists the peak of each track.')}</li>
       </ul>
     </div>`;
   }
@@ -244,7 +245,7 @@ export function initSplit(root, { isVisible }) {
     const b = e.target.closest('button[data-cancel]');
     if (!b) return;
     const cur = splitState.data?.job.current;
-    if (cur?.key === b.dataset.cancel && !await confirmDialog({ title: t('Cancel this split?'), lead: t('What was copied or split so far is deleted.'), items: [], ok: t('Yes, cancel'), warn: t('The card is not touched.') })) return;
+    if (cur?.key === b.dataset.cancel && !await confirmDialog({ title: t('Cancel this split?'), lead: t('What was copied or split so far is deleted.'), items: [], ok: t('Yes, cancel'), warn: t('The card or stick is not touched.') })) return;
     try { splitState.data.job = (await api('POST', '/api/split/cancel', { key: b.dataset.cancel })).job; renderSplit(); } catch (err) { toast(err.message); }
   });
 
@@ -252,7 +253,7 @@ export function initSplit(root, { isVisible }) {
     const ej = e.target.closest('button[data-eject]');
     if (ej) {
       ej.disabled = true;
-      try { await api('POST', '/api/split/eject', { card: ej.dataset.eject }); toast(t('Card ejected. You can take it out.'), true); } catch (err) { toast(err.message); }
+      try { await api('POST', '/api/split/eject', { card: ej.dataset.eject }); toast(t(ej.dataset.kind === 'stick' ? 'USB stick ejected. You can take it out.' : 'Card ejected. You can take it out.'), true); } catch (err) { toast(err.message); }
       return loadSplit();
     }
     const un = e.target.closest('button[data-unsource]');
@@ -504,7 +505,7 @@ export function initSplit(root, { isVisible }) {
     if (!wingState.shown) return;
     if (document.activeElement !== $('splitWingIp')) $('splitWingIp').value = w.ip;
     $('splitWingStatus').textContent = w.online
-      ? t('Connected to {name} ({ip}). The track names come from the console, and are noted when a card starts recording while this app is open. Patchbook only reads from the console.', { name: w.name, ip: w.ip })
+      ? t('Connected to {name} ({ip}). The track names come from the console, and are noted when a card or the USB stick starts recording while this app is open. Patchbook only reads from the console.', { name: w.name, ip: w.ip })
       : w.ip ? t('No WING answers at {ip}. Check that this computer is on the console’s network. Until then, type the track names.', { ip: w.ip })
         : t('With this computer on the WING’s network, the track names come from the console. Patchbook only reads from it: it never changes anything on the desk.');
   }

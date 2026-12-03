@@ -129,3 +129,110 @@ test('split tracks: recordings already copied to the computer are found and spli
   assert.ok(estimateSeconds(1e9, false, undefined, false) < estimateSeconds(1e9, false));
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('split tracks: reads recordings from the WING’s USB stick recorder, and names them', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { findCards, findSticks, listSessions, processSession } = await import('./split.js');
+  const { createTrackNames } = await import('./names.js');
+
+  // A pretend stick: a 4-track 24-bit take in the REC PATH folder, plus what else a stick holds.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-stick-'));
+  const stick = path.join(root, 'STICK');
+  const wav = (ch, bits, frames, value) => {
+    const b = bits / 8;
+    const data = Buffer.alloc(frames * ch * b);
+    for (let f = 0; f < frames; f++) for (let c = 0; c < ch; c++) data.writeIntLE(value(f, c), (f * ch + c) * b, b);
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
+    h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(ch, 22);
+    h.writeUInt32LE(48000, 24); h.writeUInt32LE(48000 * ch * b, 28); h.writeUInt16LE(ch * b, 32); h.writeUInt16LE(bits, 34);
+    h.write('data', 36); h.writeUInt32LE(data.length, 40);
+    return Buffer.concat([h, data]);
+  };
+  fs.mkdirSync(path.join(stick, 'RECORDINGS'), { recursive: true });
+  const take = path.join(stick, 'RECORDINGS', 'REC001.WAV');
+  fs.writeFileSync(take, wav(4, 24, 48000, (f, c) => (c + 1) * 1000 + (f % 100)));
+  const when = new Date(2026, 10, 29, 10, 0, 1); // ends 1 s after 10:00:00, the console's clock
+  fs.utimesSync(take, when, when);
+  fs.writeFileSync(path.join(stick, 'RECORDINGS', '._REC001.WAV'), 'Mac junk');
+  fs.writeFileSync(path.join(stick, 'mono.wav'), wav(1, 16, 100, () => 0)); // not a recorder file
+  fs.mkdirSync(path.join(stick, 'a', 'b', 'c'), { recursive: true });
+  fs.writeFileSync(path.join(stick, 'a', 'b', 'c', 'deep.wav'), wav(2, 16, 100, () => 0)); // too deep to look
+  fs.mkdirSync(path.join(root, 'EMPTY'));
+
+  assert.deepEqual(findCards([root]), []);
+  assert.deepEqual(findSticks([root]), [], 'only disks: these pretend sticks are folders on the computer’s own disk');
+  assert.deepEqual(findSticks([root], [], { anyFolder: true }).map((x) => x.name), ['STICK']);
+  assert.deepEqual(findSticks([root], [stick], { anyFolder: true }), [], 'a disk already listed as a card is not listed again');
+  const [s] = listSessions(stick);
+  assert.equal(listSessions(stick).length, 1);
+  assert.equal(s.id, 'RECORDINGS/REC001.WAV');
+  assert.equal(s.recorder, 'usb');
+  assert.equal(s.file, 'REC001.WAV');
+  assert.equal(s.start, '2026-11-29T10:00:00');
+  assert.equal(s.channels, 4);
+  assert.equal(s.seconds, 1);
+
+  // Copied off the stick, then split: 24-bit mono files with each track's samples.
+  const out = path.join(root, 'out', 'take');
+  const r = processSession({ session: s, outDir: out, tracks: [{ track: 2, name: 'VOZ' }, { track: 4, name: '' }] });
+  assert.equal(r.bits, 24);
+  assert.deepEqual(fs.readdirSync(out).sort(), ['02 VOZ.wav', '04.wav', 'original']);
+  assert.ok(fs.readFileSync(path.join(out, 'original', 'REC001.WAV')).equals(fs.readFileSync(take)));
+  const voz = fs.readFileSync(path.join(out, '02 VOZ.wav'));
+  assert.equal(voz.readUInt16LE(22), 1);
+  assert.equal(voz.readIntLE(44 + 3 * 7, 3), 2000 + 7);
+  assert.equal(voz.length, 44 + 48000 * 3);
+
+  // Names: noted for this file when the stick started recording; else the stick's routing as last read.
+  const data = { recordings: [], cardRouting: { at: '2026-11-29T09:00:00.000Z', names: [{ track: 1, name: 'CARD 1' }], stickNames: [{ track: 1, name: 'MAIN L' }, { track: 2, name: 'MAIN R' }] } };
+  const store = { data, save() {} };
+  const names = createTrackNames({ store, wing: null, online: () => false, snapshot: async () => null });
+  assert.deepEqual((await names.splitNames(s)).tracks.map((x) => x.name), ['MAIN L', 'MAIN R']);
+  data.recordings.push({ start: new Date(2026, 10, 29, 9, 59, 58).toISOString(), stop: null, card: 'usb', file: 'rec001.wav', tracks: [{ track: 1, name: 'PASTOR' }] });
+  const n = await names.splitNames(s);
+  assert.equal(n.from, 'recording');
+  assert.deepEqual(n.tracks.map((x) => x.name), ['PASTOR']);
+
+
+  // A WAV whose audio comes after a big chunk (over 64 KB) is still read.
+  const junk = Buffer.alloc(70000 + 8);
+  junk.write('JUNK', 0); junk.writeUInt32LE(70000, 4);
+  const plain = wav(2, 16, 4800, () => 1);
+  const padded = Buffer.concat([plain.subarray(0, 12), junk, plain.subarray(12)]);
+  padded.writeUInt32LE(padded.length - 8, 4);
+  fs.writeFileSync(path.join(stick, 'RECORDINGS', 'REC002.WAV'), padded);
+  // A copy stamps its creation and last write together: the start is its last write less its length.
+  const copied = listSessions(stick).find((x) => x.file === 'REC002.WAV');
+  assert.equal(copied.seconds, 0.1);
+  const mtime = fs.statSync(path.join(stick, 'RECORDINGS', 'REC002.WAV')).mtimeMs;
+  assert.ok(Math.abs(new Date(copied.start).getTime() - (mtime - 100)) < 1000, copied.start);
+
+  // A split saved on the stick's own disk keeps a copy in "original": that isn't another recording.
+  fs.mkdirSync(path.join(stick, 'Take', 'original'), { recursive: true });
+  fs.copyFileSync(take, path.join(stick, 'Take', 'original', 'REC001.WAV'));
+  assert.deepEqual(listSessions(stick).map((x) => x.id).sort(), ['RECORDINGS/REC001.WAV', 'RECORDINGS/REC002.WAV']);
+
+  // 8-digit names alone don't make a WING-LIVE recording: without SE_LOG.BIN, a session folder name or
+  // 32-bit samples, each such file is a take of its own, and nothing below it is hidden.
+  fs.writeFileSync(path.join(stick, '00000001.WAV'), wav(2, 16, 100, () => 0));
+  fs.mkdirSync(path.join(stick, 'Sunday'));
+  fs.writeFileSync(path.join(stick, 'Sunday', '00000001.WAV'), wav(4, 24, 100, () => 0));
+  fs.writeFileSync(path.join(stick, 'Sunday', '00000002.WAV'), wav(2, 16, 100, () => 0));
+  const all = listSessions(stick);
+  assert.deepEqual(all.map((x) => x.id).sort(), ['00000001.WAV', 'RECORDINGS/REC001.WAV', 'RECORDINGS/REC002.WAV', 'Sunday/00000001.WAV', 'Sunday/00000002.WAV']);
+  assert.ok(all.every((x) => x.recorder === 'usb' && !x.error));
+
+  // A file that couldn't be read once (a stick still mounting) is read again next time.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const later = path.join(stick, 'RECORDINGS', 'REC003.WAV');
+    fs.writeFileSync(later, wav(2, 24, 4800, () => 3));
+    fs.chmodSync(later, 0);
+    assert.ok(!listSessions(stick).some((x) => x.file === 'REC003.WAV'));
+    fs.chmodSync(later, 0o644);
+    assert.ok(listSessions(stick).some((x) => x.file === 'REC003.WAV'));
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+});

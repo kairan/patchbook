@@ -1,6 +1,6 @@
 # Patchbook
 
-Patchbook reads a Behringer WING console (OSC on UDP 2223) and keeps a patch sheet for an S32 stage box. It is a local web app: one computer in the booth runs it, and any phone, tablet or laptop on the same network opens it. It also splits WING-LIVE SD card recordings into one WAV per track. That part also ships alone as a desktop app, **Patchbook Split**, for macOS, Windows and Linux.
+Patchbook reads a Behringer WING console (OSC on UDP 2223) and keeps a patch sheet for an S32 stage box. It is a local web app: one computer in the booth runs it, and any phone, tablet or laptop on the same network opens it. It also splits the WING's recordings (WING-LIVE SD cards and the USB stick recorder) into one WAV per track. That part also ships alone as a desktop app, **Patchbook Split**, for macOS, Windows and Linux.
 
 Plain JavaScript (Node ESM, browser ES modules), with no build step and no packages for the web app. Keep it that way: the smallest thing that makes the right behaviour obvious.
 
@@ -11,7 +11,7 @@ Plain JavaScript (Node ESM, browser ES modules), with no build step and no packa
    - the **Recording** tab presses Record / Pause / Stop / Marker.
 
    Never add other code that writes to the console unless the user explicitly asks for it. Never call the apply, undo or recorder routes yourself (`POST /api/fixes/apply`, `/api/fixes/undo`, `/api/recorder`), or `applyChanges` / `undoChanges` / `recorderAction`: a person presses those buttons. How the write path stays safe: [02_console-writes.md](docs/internals/02_console-writes.md).
-2. **A recording card is read-only.** Split tracks never writes, deletes or formats a card. Deleting sessions from a Mac once left the card as `ERASE` on the WING until it was formatted there.
+2. **A recording card or USB stick is read-only.** Split tracks never writes, deletes or formats a card or a stick. Deleting sessions from a Mac once left the card as `ERASE` on the WING until it was formatted there.
 3. **`data/` is the user's real data** (`data/patchbook.json`: notes, saved patches, history). Read it, never clean it up. Tests and `--demo` use their own files.
 4. **Kill only what you started.** Never `pkill -f` or kill by name. Patchbook may be running for a service right now.
 
@@ -35,7 +35,7 @@ The computer running Patchbook must be on the same network as the WING. If the o
 | `packages/wing` | Talking to the WING: the OSC codec, the client and network discovery (`wing.js`), reading the console into a snapshot and diffing snapshots (`patch.js`), reading the recorders (`recorder.js`), and the simulator (`fake-wing.js`). Read-only: the code that writes to the console stays in `apps/server`. |
 | `packages/model` | Pure functions on a snapshot, used by both the server and the pages: labels, who feeds what (`mix.js`), the re-patch plan (`plan.js`). |
 | `packages/i18n` | `t()`, stored messages (`msg`, `msgError`) and the Portuguese text (`pt.js`). Used by the server and the pages. |
-| `packages/split` | Split tracks and Join tracks: reading cards, the worker threads, the HTTP routes (`service.js`), track names from the WING (`names.js`), and the Split app's own server (`server.js`) with its optional, read-only WING connection (`desk.js`). |
+| `packages/split` | Split tracks and Join tracks: reading cards and USB sticks, the worker threads, the HTTP routes (`service.js`), track names from the WING (`names.js`), and the Split app's own server (`server.js`) with its optional, read-only WING connection (`desk.js`). |
 | `packages/shared` | Small Node helpers: HTTP (`http.js`) and the JSON store (`store.js`). |
 | `scripts` | Repo checks (`layout.test.js`). |
 
